@@ -1,6 +1,6 @@
 import { DataSource } from '../types';
 
-const WASM_URL = 'https://cdnjs.cloudflare.com/ajax/libs/sql.js/1.12.0/sql-wasm.wasm';
+const WASM_URL = '/sql-wasm.wasm';
 
 export async function parseSQLite(file: File): Promise<DataSource[]> {
   // Dynamic import keeps sql.js out of the main bundle and avoids Vite ESM issues
