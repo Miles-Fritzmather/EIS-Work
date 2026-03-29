@@ -1,33 +1,35 @@
-name: Build
-
+name: Build and Deploy React
 on:
   push:
-    branches: [main]
-  pull_request:
-    branches: [main]
-
+    branches: [main] # Set to your default branch
+permissions:
+  contents: read
+  pages: write
+  id-token: write
 jobs:
-  build:
+  build-and-deploy:
     runs-on: ubuntu-latest
-
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout Code
+        uses: actions/checkout@v4
 
-      - name: Set up Node.js
+      - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: 20
-          cache: npm
+          node-version: "20" # Or your preferred version
 
-      - name: Install dependencies
+      - name: Install Dependencies
         run: npm ci
 
-      - name: Type check & build
+      - name: Build Project
         run: npm run build
 
-      - name: Upload build artifacts
-        uses: actions/upload-artifact@v4
+      - name: Upload Artifact
+        uses: actions/upload-pages-artifact@v3
         with:
-          name: dist
-          path: dist/
-          retention-days: 7
+          # Use 'dist' for Vite or 'build' for Create React App
+          path: ./dist
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
