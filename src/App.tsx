@@ -7,6 +7,7 @@ import TabBar from './components/TabBar';
 import DataTable from './components/DataTable';
 import Analytics from './components/Analytics';
 import { AlertCircle, X } from 'lucide-react';
+import { signOutAndReload } from './utils/signOut';
 
 export default function App() {
   const [sources, setSources] = useState<DataSource[]>([]);
@@ -114,6 +115,7 @@ export default function App() {
         onColumnVisibilityChange={makeVisibilityUpdater(activeId)}
         virtualScroll={sourceVirtualScroll[activeId] ?? false}
         onVirtualScrollChange={(v) => setSourceVirtualScroll((p) => ({ ...p, [activeId]: v }))}
+        onSignOut={() => void signOutAndReload()}
       />
 
       <input

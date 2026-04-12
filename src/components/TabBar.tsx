@@ -5,6 +5,7 @@ import {
 	EyeOff,
 	Infinity as InfinityIcon,
 	List,
+	LogOut,
 	Plus,
 	Settings2Icon,
 	Table2,
@@ -26,6 +27,7 @@ interface TabBarProps {
 	onColumnVisibilityChange: (updater: Updater<VisibilityState>) => void;
 	virtualScroll: boolean;
 	onVirtualScrollChange: (v: boolean) => void;
+	onSignOut?: () => void;
 }
 
 export default function TabBar({
@@ -41,6 +43,7 @@ export default function TabBar({
 	onColumnVisibilityChange,
 	virtualScroll,
 	onVirtualScrollChange,
+	onSignOut,
 }: TabBarProps) {
 	const [showPanel, setShowPanel] = useState(false);
 	const panelRef = useRef<HTMLDivElement>(null);
@@ -103,6 +106,17 @@ export default function TabBar({
 				<span className="text-sm font-semibold text-slate-200 tracking-wide">
 					Data Explorer
 				</span>
+				<div className="flex items-center gap-3">
+					{onSignOut && (
+						<button
+							type="button"
+							onClick={onSignOut}
+							className="flex items-center gap-1 text-xs text-slate-400 hover:text-slate-100"
+						>
+							<LogOut size={13} />
+							Sign out
+						</button>
+					)}
 				<div className="flex items-center gap-1 bg-slate-800 rounded-lg p-1">
 					{(["table", "analytics"] as const).map((v) => (
 						<button
@@ -118,6 +132,7 @@ export default function TabBar({
 							{v.charAt(0).toUpperCase() + v.slice(1)}
 						</button>
 					))}
+				</div>
 				</div>
 			</div>
 
