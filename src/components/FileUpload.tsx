@@ -157,7 +157,7 @@ export default function FileUpload({ onDataLoaded }: FileUploadProps) {
 				title: "Could not reach the server",
 				message:
 					message ||
-					"Network error. If you use `npm run dev`, run `vercel dev` so /api routes exist.",
+					"Network error. Make sure `npm run dev` is running (starts Vite + local API). Check .env.",
 			});
 		} finally {
 			setIsLoading(false);
