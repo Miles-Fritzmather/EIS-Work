@@ -1,5 +1,5 @@
 import { useCallback, useState } from 'react';
-import { Upload, Database, AlertCircle, CloudDownload } from 'lucide-react';
+import { Upload, Database, AlertCircle, CloudDownload, KeyRound, WifiOff } from 'lucide-react';
 import { DataSource } from '../types';
 import { parseSQLite } from '../utils/sqlParser';
 
@@ -9,14 +9,56 @@ interface FileUploadProps {
   onDataLoaded: (sources: DataSource[]) => void;
 }
 
+type RemoteApiErrorBody = {
+  error?: string;
+  code?: 'KEY_REQUIRED' | 'KEY_INVALID';
+  hint?: string;
+  detail?: string;
+  githubStatus?: number;
+  missingConfig?: string[];
+  request?: {
+    owner: string;
+    repo: string;
+    path: string;
+    pathEncoded: string;
+    contentsApiUrl: string;
+  };
+};
+
+type RemoteErrorState =
+  | {
+      kind: 'auth';
+      title: string;
+      hint?: string;
+    }
+  | {
+      kind: 'config';
+      title: string;
+      missingConfig?: string[];
+    }
+  | {
+      kind: 'github';
+      title: string;
+      githubStatus?: number;
+      detail?: string;
+      request?: RemoteApiErrorBody['request'];
+    }
+  | {
+      kind: 'network';
+      title: string;
+      message: string;
+    };
+
 export default function FileUpload({ onDataLoaded }: FileUploadProps) {
   const [isDragging, setIsDragging] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [remoteError, setRemoteError] = useState<RemoteErrorState | null>(null);
   const [remoteAccessKey, setRemoteAccessKey] = useState('');
 
   const processFiles = useCallback(async (files: FileList | File[]) => {
     setError(null);
+    setRemoteError(null);
     setIsLoading(true);
     const fileArray = Array.from(files);
     const allSources: DataSource[] = [];
@@ -46,6 +88,7 @@ export default function FileUpload({ onDataLoaded }: FileUploadProps) {
 
   const loadFromVercelRemote = useCallback(async () => {
     setError(null);
+    setRemoteError(null);
     setIsLoading(true);
     try {
       const headers: HeadersInit = {};
@@ -53,25 +96,69 @@ export default function FileUpload({ onDataLoaded }: FileUploadProps) {
         headers.Authorization = `Bearer ${remoteAccessKey.trim()}`;
       }
       const res = await fetch(REMOTE_DB_API, { headers });
-      if (res.status === 503) {
-        throw new Error(
-          'Remote database is not configured. Set GitHub env vars on Vercel (see env.example).',
-        );
-      }
+
       if (res.status === 401) {
-        throw new Error('Access key was rejected or is required. Check REMOTE_DB_FETCH_SECRET on Vercel.');
-      }
-      if (!res.ok) {
-        let msg = `Remote load failed (${res.status})`;
+        let body: RemoteApiErrorBody = {};
         try {
-          const j = (await res.json()) as { error?: string; detail?: string };
+          body = (await res.json()) as RemoteApiErrorBody;
+        } catch {
+          /* ignore */
+        }
+        setRemoteError({
+          kind: 'auth',
+          title:
+            body.code === 'KEY_INVALID'
+              ? 'Wrong access key'
+              : 'Access key required',
+          hint: body.hint ?? body.error,
+        });
+        return;
+      }
+
+      if (res.status === 503) {
+        let body: RemoteApiErrorBody = {};
+        try {
+          body = (await res.json()) as RemoteApiErrorBody;
+        } catch {
+          /* ignore */
+        }
+        setRemoteError({
+          kind: 'config',
+          title: body.error ?? 'Remote database is not configured on this deployment.',
+          missingConfig: body.missingConfig,
+        });
+        return;
+      }
+
+      if (res.status === 502) {
+        let body: RemoteApiErrorBody = {};
+        try {
+          body = (await res.json()) as RemoteApiErrorBody;
+        } catch {
+          /* ignore */
+        }
+        setRemoteError({
+          kind: 'github',
+          title: body.error ?? 'GitHub could not return that file.',
+          githubStatus: body.githubStatus,
+          detail: body.detail,
+          request: body.request,
+        });
+        return;
+      }
+
+      if (!res.ok) {
+        let msg = `Request failed (${res.status})`;
+        try {
+          const j = (await res.json()) as RemoteApiErrorBody;
           if (j.error) msg = j.error;
-          if (j.detail) msg = `${msg}: ${j.detail}`;
         } catch {
           /* keep msg */
         }
-        throw new Error(msg);
+        setRemoteError({ kind: 'github', title: msg });
+        return;
       }
+
       const blob = await res.blob();
       const dispo = res.headers.get('Content-Disposition');
       const match = dispo?.match(/filename="([^"]+)"/);
@@ -79,11 +166,22 @@ export default function FileUpload({ onDataLoaded }: FileUploadProps) {
       const file = new File([blob], name, { type: 'application/octet-stream' });
       const sources = await parseSQLite(file);
       if (sources.length === 0) {
-        throw new Error('No tables found in the remote database.');
+        setRemoteError({
+          kind: 'github',
+          title: 'Database opened but has no user tables',
+          detail: 'The file may be empty or only contain sqlite internal tables.',
+        });
+        return;
       }
       onDataLoaded(sources);
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'Failed to load remote database.');
+      const message = e instanceof Error ? e.message : String(e);
+      setRemoteError({
+        kind: 'network',
+        title: 'Could not reach the server',
+        message:
+          message || 'Network error. If you use `npm run dev`, run `vercel dev` so /api routes exist.',
+      });
     } finally {
       setIsLoading(false);
     }
@@ -174,6 +272,77 @@ export default function FileUpload({ onDataLoaded }: FileUploadProps) {
             <CloudDownload size={18} />
             Load configured remote database
           </button>
+
+          {remoteError?.kind === 'auth' && (
+            <div className="flex items-start gap-2 p-3 bg-amber-50 border border-amber-200 rounded-lg text-amber-950 text-sm">
+              <KeyRound size={18} className="shrink-0 mt-0.5 text-amber-700" />
+              <div className="space-y-1 min-w-0">
+                <p className="font-medium">{remoteError.title}</p>
+                {remoteError.hint && <p className="text-amber-900/80 text-xs leading-relaxed">{remoteError.hint}</p>}
+              </div>
+            </div>
+          )}
+
+          {remoteError?.kind === 'config' && (
+            <div className="flex items-start gap-2 p-3 bg-slate-100 border border-slate-200 rounded-lg text-slate-800 text-sm">
+              <AlertCircle size={18} className="shrink-0 mt-0.5 text-slate-600" />
+              <div className="space-y-1 min-w-0">
+                <p className="font-medium">{remoteError.title}</p>
+                {remoteError.missingConfig && remoteError.missingConfig.length > 0 && (
+                  <p className="text-xs text-slate-600">
+                    Missing env on Vercel:{' '}
+                    <code className="text-slate-800">{remoteError.missingConfig.join(', ')}</code>
+                  </p>
+                )}
+              </div>
+            </div>
+          )}
+
+          {remoteError?.kind === 'network' && (
+            <div className="flex items-start gap-2 p-3 bg-red-50 border border-red-200 rounded-lg text-red-900 text-sm">
+              <WifiOff size={18} className="shrink-0 mt-0.5 text-red-600" />
+              <div className="space-y-1 min-w-0">
+                <p className="font-medium">{remoteError.title}</p>
+                <p className="text-xs text-red-800/90 leading-relaxed">{remoteError.message}</p>
+              </div>
+            </div>
+          )}
+
+          {remoteError?.kind === 'github' && (
+            <div className="flex items-start gap-2 p-3 bg-red-50 border border-red-200 rounded-lg text-red-900 text-sm">
+              <AlertCircle size={18} className="shrink-0 mt-0.5 text-red-600" />
+              <div className="space-y-2 min-w-0 w-full">
+                <p className="font-medium">
+                  {remoteError.title}
+                  {remoteError.githubStatus != null && (
+                    <span className="font-normal text-red-700"> (HTTP {remoteError.githubStatus})</span>
+                  )}
+                </p>
+                {remoteError.request && (
+                  <div className="text-xs bg-white/60 border border-red-100 rounded-md p-2 font-mono text-red-950/90 break-all space-y-1">
+                    <p>
+                      <span className="text-red-700/80">Path in env (GITHUB_DB_FILE_PATH):</span>{' '}
+                      {remoteError.request.path}
+                    </p>
+                    <p>
+                      <span className="text-red-700/80">Encoded segments:</span> {remoteError.request.pathEncoded}
+                    </p>
+                    <p>
+                      <span className="text-red-700/80">GitHub API URL:</span> {remoteError.request.contentsApiUrl}
+                    </p>
+                  </div>
+                )}
+                {remoteError.detail && (
+                  <details className="text-xs">
+                    <summary className="cursor-pointer text-red-700 font-medium">GitHub response (truncated)</summary>
+                    <pre className="mt-2 p-2 bg-white/80 border border-red-100 rounded overflow-x-auto whitespace-pre-wrap break-words max-h-40">
+                      {remoteError.detail}
+                    </pre>
+                  </details>
+                )}
+              </div>
+            </div>
+          )}
         </div>
 
         <div className="mt-6 flex justify-center">
