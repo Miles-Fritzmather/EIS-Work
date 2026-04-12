@@ -3,7 +3,7 @@ import {
 	readCookie,
 	SESSION_COOKIE_NAME,
 	verifySessionToken,
-} from "../lib/server/authSession";
+} from "./_lib/authSession";
 
 function segments(path: string): string {
 	return path

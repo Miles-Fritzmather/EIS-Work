@@ -2,7 +2,7 @@ import type { VercelRequest, VercelResponse } from "@vercel/node";
 import {
 	buildSetSessionCookie,
 	signSession,
-} from "../../lib/server/authSession";
+} from "../_lib/authSession";
 
 export default async function handler(
 	req: VercelRequest,
