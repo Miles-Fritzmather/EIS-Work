@@ -1,9 +1,7 @@
 import { useCallback, useRef, useState } from 'react';
 import type { VisibilityState, Updater } from '@tanstack/react-table';
 import { DataSource, PageView } from './types';
-import { parseCSV } from './utils/csvParser';
 import { parseSQLite } from './utils/sqlParser';
-import { parseXLSX } from './utils/xlsxParser';
 import FileUpload from './components/FileUpload';
 import TabBar from './components/TabBar';
 import DataTable from './components/DataTable';
@@ -71,14 +69,12 @@ export default function App() {
     try {
       for (const file of fileArray) {
         const ext = file.name.split('.').pop()?.toLowerCase();
-        if (ext === 'csv') {
-          allSources.push(await parseCSV(file));
-        } else if (ext === 'db' || ext === 'sqlite' || ext === 'sqlite3') {
+        if (ext === 'db' || ext === 'sqlite' || ext === 'sqlite3') {
           allSources.push(...(await parseSQLite(file)));
-        } else if (ext === 'xlsx' || ext === 'xls' || ext === 'ods') {
-          allSources.push(...(await parseXLSX(file)));
         } else {
-          throw new Error(`Unsupported file type: .${ext}`);
+          throw new Error(
+            `Unsupported file type: .${ext}. Use a SQLite database (.db, .sqlite, or .sqlite3).`,
+          );
         }
       }
       if (allSources.length > 0) {
@@ -96,6 +92,12 @@ export default function App() {
   }
 
   const activeSource = sources.find((s) => s.id === activeId)!;
+  const analyticsSiblings =
+    activeSource.sqlMeta != null
+      ? sources.filter(
+          (s) => s.sqlMeta?.groupId === activeSource.sqlMeta!.groupId && s.id !== activeSource.id,
+        )
+      : [];
 
   return (
     <div className="flex flex-col h-screen overflow-hidden bg-slate-100">
@@ -118,7 +120,7 @@ export default function App() {
         ref={fileInputRef}
         type="file"
         className="hidden"
-        accept=".csv,.xlsx,.xls,.ods,.db,.sqlite,.sqlite3"
+        accept=".db,.sqlite,.sqlite3"
         multiple
         onChange={(e) => {
           if (e.target.files?.length) handleAddFile(e.target.files);
@@ -146,7 +148,12 @@ export default function App() {
             virtualScroll={sourceVirtualScroll[activeId] ?? false}
           />
         ) : (
-          <Analytics key={activeId} source={activeSource} />
+          <Analytics
+            key={activeId}
+            source={activeSource}
+            siblingSources={analyticsSiblings}
+            onOpenSource={setActiveId}
+          />
         )}
       </main>
     </div>

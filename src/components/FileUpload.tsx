@@ -1,9 +1,7 @@
 import { useCallback, useState } from 'react';
-import { Upload, FileText, Database, Table, AlertCircle } from 'lucide-react';
+import { Upload, Database, AlertCircle } from 'lucide-react';
 import { DataSource } from '../types';
-import { parseCSV } from '../utils/csvParser';
 import { parseSQLite } from '../utils/sqlParser';
-import { parseXLSX } from '../utils/xlsxParser';
 
 interface FileUploadProps {
   onDataLoaded: (sources: DataSource[]) => void;
@@ -23,14 +21,12 @@ export default function FileUpload({ onDataLoaded }: FileUploadProps) {
     try {
       for (const file of fileArray) {
         const ext = file.name.split('.').pop()?.toLowerCase();
-        if (ext === 'csv') {
-          allSources.push(await parseCSV(file));
-        } else if (ext === 'db' || ext === 'sqlite' || ext === 'sqlite3') {
+        if (ext === 'db' || ext === 'sqlite' || ext === 'sqlite3') {
           allSources.push(...(await parseSQLite(file)));
-        } else if (ext === 'xlsx' || ext === 'xls' || ext === 'ods') {
-          allSources.push(...(await parseXLSX(file)));
         } else {
-          throw new Error(`Unsupported file type: .${ext}. Please use .csv, .xlsx, .db, or .sqlite`);
+          throw new Error(
+            `Unsupported file type: .${ext}. Use a SQLite database (.db, .sqlite, or .sqlite3).`,
+          );
         }
       }
       if (allSources.length > 0) {
@@ -60,7 +56,7 @@ export default function FileUpload({ onDataLoaded }: FileUploadProps) {
       <div className="w-full max-w-xl">
         <div className="text-center mb-8">
           <h1 className="text-3xl font-bold text-slate-800 mb-2">Data Explorer</h1>
-          <p className="text-slate-500">Upload a CSV or SQLite file to get started</p>
+          <p className="text-slate-500">Upload a SQLite database to get started</p>
         </div>
 
         <label
@@ -85,14 +81,14 @@ export default function FileUpload({ onDataLoaded }: FileUploadProps) {
                 <span className="text-sm font-medium text-slate-600">
                   Drop files here or <span className="text-blue-500">browse</span>
                 </span>
-                <p className="text-xs text-slate-400 mt-1">Supports CSV, XLSX, SQLite (.db, .sqlite)</p>
+                <p className="text-xs text-slate-400 mt-1">SQLite only: .db, .sqlite, .sqlite3</p>
               </div>
             </div>
           )}
           <input
             type="file"
             className="hidden"
-            accept=".csv,.xlsx,.xls,.ods,.db,.sqlite,.sqlite3"
+            accept=".db,.sqlite,.sqlite3"
             multiple
             onChange={handleFileInput}
             disabled={isLoading}
@@ -106,32 +102,16 @@ export default function FileUpload({ onDataLoaded }: FileUploadProps) {
           </div>
         )}
 
-        <div className="mt-6 grid grid-cols-3 gap-3">
-          <div className="flex items-center gap-3 p-3 bg-white rounded-xl border border-slate-200">
-            <div className="p-2 bg-green-50 rounded-lg">
-              <FileText size={18} className="text-green-600" />
+        <div className="mt-6 flex justify-center">
+          <div className="flex items-center gap-3 p-4 bg-white rounded-xl border border-slate-200 max-w-md w-full">
+            <div className="p-2 bg-purple-50 rounded-lg shrink-0">
+              <Database size={22} className="text-purple-600" />
             </div>
             <div>
-              <p className="text-sm font-medium text-slate-700">CSV Files</p>
-              <p className="text-xs text-slate-400">One table per file</p>
-            </div>
-          </div>
-          <div className="flex items-center gap-3 p-3 bg-white rounded-xl border border-slate-200">
-            <div className="p-2 bg-blue-50 rounded-lg">
-              <Table size={18} className="text-blue-600" />
-            </div>
-            <div>
-              <p className="text-sm font-medium text-slate-700">Excel / ODS</p>
-              <p className="text-xs text-slate-400">One tab per sheet</p>
-            </div>
-          </div>
-          <div className="flex items-center gap-3 p-3 bg-white rounded-xl border border-slate-200">
-            <div className="p-2 bg-purple-50 rounded-lg">
-              <Database size={18} className="text-purple-600" />
-            </div>
-            <div>
-              <p className="text-sm font-medium text-slate-700">SQLite Files</p>
-              <p className="text-xs text-slate-400">All tables imported</p>
+              <p className="text-sm font-medium text-slate-700">SQLite databases</p>
+              <p className="text-xs text-slate-400">
+                All user tables are opened as separate tabs (up to 50k rows per table).
+              </p>
             </div>
           </div>
         </div>

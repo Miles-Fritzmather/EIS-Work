@@ -44,6 +44,7 @@ import {
 } from "lucide-react";
 import { CSSProperties, useEffect, useMemo, useRef, useState } from "react";
 import { DataSource } from "../types";
+import { formatCellValue } from "../utils/formatCellValue";
 
 // ── Draggable column header ───────────────────────────────────────────────────
 
@@ -191,13 +192,11 @@ export default function DataTable({
 				header: col,
 				filterFn: "includesString",
 				cell: (info) => {
-					const v = info.getValue();
-					if (v === null || v === undefined)
-						return <span className="text-slate-300 italic text-xs">null</span>;
-					return String(v);
+					const formatted = formatCellValue(col, info.getValue(), source.sqlMeta);
+					return formatted.content;
 				},
 			})),
-		[source.columns],
+		[source.columns, source.sqlMeta],
 	);
 
 	const table = useReactTable({
@@ -383,7 +382,13 @@ export default function DataTable({
 													<td
 														key={cell.id}
 														className="px-3 py-2 text-slate-700 max-w-[280px] truncate border-r border-slate-100 last:border-r-0"
-														title={String(cell.getValue() ?? "")}
+														title={
+															formatCellValue(
+																cell.column.id,
+																cell.getValue(),
+																source.sqlMeta,
+															).title
+														}
 													>
 														{flexRender(
 															cell.column.columnDef.cell,
@@ -426,7 +431,13 @@ export default function DataTable({
 													<td
 														key={cell.id}
 														className="px-3 py-2 text-slate-700 max-w-[280px] truncate border-r border-slate-100 last:border-r-0"
-														title={String(cell.getValue() ?? "")}
+														title={
+															formatCellValue(
+																cell.column.id,
+																cell.getValue(),
+																source.sqlMeta,
+															).title
+														}
 													>
 														{flexRender(
 															cell.column.columnDef.cell,

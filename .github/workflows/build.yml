@@ -1,7 +1,7 @@
 name: Build and Deploy React
 on:
   push:
-    branches: [main] # Set to your default branch
+    branches: ["*"] # Trigger on all branches
 permissions:
   contents: read
   pages: write
