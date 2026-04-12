@@ -3,7 +3,7 @@ import {
 	readCookie,
 	SESSION_COOKIE_NAME,
 	verifySessionToken,
-} from "../_lib/authSession";
+} from "../_lib/authSession.js";
 
 export default function handler(req: VercelRequest, res: VercelResponse): void {
 	try {

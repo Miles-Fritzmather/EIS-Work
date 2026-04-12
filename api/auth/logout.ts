@@ -1,5 +1,5 @@
 import type { VercelRequest, VercelResponse } from "@vercel/node";
-import { buildClearSessionCookie } from "../_lib/authSession";
+import { buildClearSessionCookie } from "../_lib/authSession.js";
 
 export default function handler(req: VercelRequest, res: VercelResponse): void {
 	try {

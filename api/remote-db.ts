@@ -3,7 +3,7 @@ import {
 	readCookie,
 	SESSION_COOKIE_NAME,
 	verifySessionToken,
-} from "./_lib/authSession";
+} from "./_lib/authSession.js";
 
 function segments(path: string): string {
 	return path
@@ -56,13 +56,12 @@ export default async function handler(
 		const repo = process.env.GITHUB_REPO_NAME?.trim();
 		const filePath = process.env.GITHUB_DB_FILE_PATH?.trim();
 
-		const missingConfig: string[] = [];
-		if (!token) missingConfig.push("GITHUB_TOKEN");
-		if (!owner) missingConfig.push("GITHUB_REPO_OWNER");
-		if (!repo) missingConfig.push("GITHUB_REPO_NAME");
-		if (!filePath) missingConfig.push("GITHUB_DB_FILE_PATH");
-
-		if (missingConfig.length > 0) {
+		if (!token || !owner || !repo || !filePath) {
+			const missingConfig: string[] = [];
+			if (!token) missingConfig.push("GITHUB_TOKEN");
+			if (!owner) missingConfig.push("GITHUB_REPO_OWNER");
+			if (!repo) missingConfig.push("GITHUB_REPO_NAME");
+			if (!filePath) missingConfig.push("GITHUB_DB_FILE_PATH");
 			res.status(503).json({
 				error: "Remote database fetch is not configured",
 				missingConfig,
