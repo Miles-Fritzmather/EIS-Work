@@ -33,7 +33,20 @@ import {
 	XAxis,
 	YAxis,
 } from "recharts";
-import type { DataSource, SqlMeta } from "../types";
+import { useActiveTable } from "../providers/activeTable";
+import {
+	defaultDataTablePreferences,
+	type DataTable,
+	type SqlMeta,
+} from "../utils/sqlTypes";
+
+const ANALYTICS_FALLBACK: DataTable = {
+	id: "__none__",
+	name: "",
+	columns: [],
+	rows: [],
+	preferences: defaultDataTablePreferences,
+};
 
 // ── Types ──────────────────────────────────────────────────────────────────────
 
@@ -243,7 +256,7 @@ function scatterRows(
 	return pts;
 }
 
-function numericColumns(source: DataSource): string[] {
+function numericColumns(source: DataTable): string[] {
 	return source.columns.filter((col) => {
 		const sample = source.rows.slice(0, 20).map((r) => r[col]);
 		return sample.some(
@@ -475,7 +488,7 @@ function SqlRelationshipsPanel({
 }: {
 	meta: SqlMeta;
 	tableName: string;
-	siblingSources: DataSource[];
+	siblingSources: DataTable[];
 	onOpenSource?: (id: string) => void;
 }) {
 	return (
@@ -585,13 +598,6 @@ function HowChartingWorks({
 
 // ── Main Analytics ─────────────────────────────────────────────────────────────
 
-interface AnalyticsProps {
-	source: DataSource;
-	/** Other tables from the same SQLite file (same `sqlMeta.groupId`). */
-	siblingSources?: DataSource[];
-	onOpenSource?: (id: string) => void;
-}
-
 const CHART_TYPES: {
 	type: ChartType;
 	label: string;
@@ -604,11 +610,9 @@ const CHART_TYPES: {
 	{ type: "scatter", label: "Scatter", Icon: Crosshair },
 ];
 
-export default function Analytics({
-	source,
-	siblingSources = [],
-	onOpenSource,
-}: AnalyticsProps) {
+export default function Analytics() {
+	const { activeTable, changeActiveTable } = useActiveTable();
+
 	const [chartType, setChartType] = useState<ChartType>("bar");
 	const [xCol, setXCol] = useState("");
 	const [yCol, setYCol] = useState("");
@@ -624,11 +628,11 @@ export default function Analytics({
 
 	const chartWrapRef = useRef<HTMLDivElement>(null);
 
-	const numCols = useMemo(() => numericColumns(source), [source]);
+	const numCols = useMemo(() => numericColumns(activeTable), [activeTable]);
 
 	const allColOptions = [
 		{ value: "", label: "— select column —" },
-		...source.columns.map((c) => ({ value: c, label: c })),
+		...activeTable.columns.map((c) => ({ value: c, label: c })),
 	];
 
 	const numColOptions = [
@@ -670,27 +674,37 @@ export default function Analytics({
 	const suggestedOutliers = useMemo(() => {
 		if (!outlierColEffective) return [] as { index: number; detail: string }[];
 		if (isScatter && xCol && yCol && yCol !== "__count__") {
-			return scatterOutlierIndices(source.rows, xCol, yCol, excludedRows).map(
-				({ index, reason }) => ({
-					index,
-					detail: reason,
-				}),
-			);
+			return scatterOutlierIndices(
+				activeTable.rows,
+				xCol,
+				yCol,
+				excludedRows,
+			).map(({ index, reason }) => ({
+				index,
+				detail: reason,
+			}));
 		}
 		return rowOutlierIndicesForColumn(
-			source.rows,
+			activeTable.rows,
 			outlierColEffective,
 			excludedRows,
 		).map(({ index, value }) => ({
 			index,
 			detail: `${outlierColEffective} = ${value}`,
 		}));
-	}, [source.rows, outlierColEffective, isScatter, xCol, yCol, excludedRows]);
+	}, [
+		activeTable.rows,
+		outlierColEffective,
+		isScatter,
+		xCol,
+		yCol,
+		excludedRows,
+	]);
 
 	const chartData = useMemo(() => {
 		if (!xCol || chartType === "scatter") return [];
 		return aggregateRows(
-			source.rows,
+			activeTable.rows,
 			xCol,
 			effectiveYCol,
 			effectiveAgg,
@@ -698,7 +712,7 @@ export default function Analytics({
 			excludedRows,
 		);
 	}, [
-		source.rows,
+		activeTable.rows,
 		xCol,
 		effectiveYCol,
 		effectiveAgg,
@@ -710,8 +724,8 @@ export default function Analytics({
 	const scatterData = useMemo(() => {
 		if (chartType !== "scatter" || !xCol || !yCol || yCol === "__count__")
 			return [];
-		return scatterRows(source.rows, xCol, yCol, 2000, excludedRows);
-	}, [source.rows, xCol, yCol, chartType, excludedRows]);
+		return scatterRows(activeTable.rows, xCol, yCol, 2000, excludedRows);
+	}, [activeTable.rows, xCol, yCol, chartType, excludedRows]);
 
 	const toggleExcludeRow = useCallback((i: number) => {
 		setExcludedRows((prev) => {
@@ -757,17 +771,25 @@ export default function Analytics({
 		setExportBusy(true);
 		try {
 			const safeName =
-				source.name.replace(/[^\w\-]+/g, "_").slice(0, 80) || "chart";
+				activeTable.name.replace(/[^\w\-]+/g, "_").slice(0, 80) || "chart";
 			await downloadChartAsPng(svg, `${safeName}-chart.png`);
 		} finally {
 			setExportBusy(false);
 		}
-	}, [source.name]);
+	}, [activeTable.name]);
 
 	const outlierScanOptions = [
 		{ value: "", label: "— auto (Y column) —" },
 		...numCols.map((c) => ({ value: c, label: c })),
 	];
+
+	if (!activeTable) {
+		return (
+			<div className="flex items-center justify-center h-full text-slate-400 text-sm bg-white">
+				Select a table tab
+			</div>
+		);
+	}
 
 	return (
 		<div className="flex h-full overflow-hidden">
@@ -778,12 +800,14 @@ export default function Analytics({
 					onToggle={() => setHelpOpen((v) => !v)}
 				/>
 
-				{source.sqlMeta && (
+				{activeTable.sqlMeta && (
 					<SqlRelationshipsPanel
-						meta={source.sqlMeta}
-						tableName={source.name}
-						siblingSources={siblingSources}
-						onOpenSource={onOpenSource}
+						meta={activeTable.sqlMeta}
+						tableName={activeTable.name}
+						siblingSources={Object.values(activeTable).filter(
+							(s) => s.id !== activeTable.id,
+						)}
+						onOpenSource={(id) => changeActiveTable(id)}
 					/>
 				)}
 
@@ -982,7 +1006,7 @@ export default function Analytics({
 					<p className="text-xs text-slate-400">
 						{isScatter
 							? `${scatterData.length.toLocaleString()} points (after exclusions)`
-							: `${chartData.length} categories · ${(source.rows.length - excludedRows.size).toLocaleString()} of ${source.rows.length.toLocaleString()} rows used`}
+							: `${chartData.length} categories · ${(activeTable.rows.length - excludedRows.size).toLocaleString()} of ${activeTable.rows.length.toLocaleString()} rows used`}
 					</p>
 				</div>
 			</div>

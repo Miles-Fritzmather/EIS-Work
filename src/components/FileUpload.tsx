@@ -6,178 +6,36 @@ import {
 	Upload,
 	WifiOff,
 } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
-import { DataSource } from "../types";
+import { useCallback, useState } from "react";
+import { useLiveDatabase } from "../providers/database";
 import { signOutAndReload } from "../utils/signOut";
 import { parseSQLite } from "../utils/sqlParser";
-
-const REMOTE_DB_API = "/api/remote-db";
+import type { DataTable } from "../utils/sqlTypes";
 
 interface FileUploadProps {
-	onDataLoaded: (sources: DataSource[]) => void;
+	onDataLoaded: (sources: DataTable[]) => void;
 }
-
-type RemoteApiErrorBody = {
-	error?: string;
-	code?: string;
-	hint?: string;
-	detail?: string;
-	githubStatus?: number;
-	missingConfig?: string[];
-	request?: {
-		owner: string;
-		repo: string;
-		path: string;
-		pathEncoded: string;
-		contentsApiUrl: string;
-	};
-};
-
-type RemoteErrorState =
-	| {
-			kind: "session";
-			title: string;
-			hint?: string;
-	  }
-	| {
-			kind: "config";
-			title: string;
-			missingConfig?: string[];
-	  }
-	| {
-			kind: "github";
-			title: string;
-			githubStatus?: number;
-			detail?: string;
-			request?: RemoteApiErrorBody["request"];
-	  }
-	| {
-			kind: "network";
-			title: string;
-			message: string;
-	  };
 
 export default function FileUpload({ onDataLoaded }: FileUploadProps) {
 	const [isDragging, setIsDragging] = useState(false);
-	const [isLoading, setIsLoading] = useState(false);
+	const [localLoading, setLocalLoading] = useState(false);
 	const [error, setError] = useState<string | null>(null);
-	const [remoteError, setRemoteError] = useState<RemoteErrorState | null>(null);
-	/** First visit tries remote DB before showing file UI */
-	const [remoteAttemptDone, setRemoteAttemptDone] = useState(false);
-	const autoLoadStarted = useRef(false);
 
-	const loadFromVercelRemote = useCallback(async () => {
-		setError(null);
-		setRemoteError(null);
-		setIsLoading(true);
-		try {
-			const res = await fetch(REMOTE_DB_API, { credentials: "include" });
+	const {
+		isLoading: remoteLoading,
+		remoteError,
+		remoteAttemptDone,
+		retry,
+	} = useLiveDatabase();
 
-			if (res.status === 401) {
-				let body: RemoteApiErrorBody = {};
-				try {
-					body = (await res.json()) as RemoteApiErrorBody;
-				} catch {
-					/* ignore */
-				}
-				setRemoteError({
-					kind: "session",
-					title: "Session expired or not signed in",
-					hint: body.hint ?? body.error,
-				});
-				return;
-			}
-
-			if (res.status === 503) {
-				let body: RemoteApiErrorBody = {};
-				try {
-					body = (await res.json()) as RemoteApiErrorBody;
-				} catch {
-					/* ignore */
-				}
-				setRemoteError({
-					kind: "config",
-					title:
-						body.error ??
-						"Remote database is not configured on this deployment.",
-					missingConfig: body.missingConfig,
-				});
-				return;
-			}
-
-			if (res.status === 502) {
-				let body: RemoteApiErrorBody = {};
-				try {
-					body = (await res.json()) as RemoteApiErrorBody;
-				} catch {
-					/* ignore */
-				}
-				setRemoteError({
-					kind: "github",
-					title: body.error ?? "GitHub could not return that file.",
-					githubStatus: body.githubStatus,
-					detail: body.detail,
-					request: body.request,
-				});
-				return;
-			}
-
-			if (!res.ok) {
-				let msg = `Request failed (${res.status})`;
-				try {
-					const j = (await res.json()) as RemoteApiErrorBody;
-					if (j.error) msg = j.error;
-				} catch {
-					/* keep msg */
-				}
-				setRemoteError({ kind: "github", title: msg });
-				return;
-			}
-
-			const blob = await res.blob();
-			const dispo = res.headers.get("Content-Disposition");
-			const match = dispo?.match(/filename="([^"]+)"/);
-			const name = match?.[1] ?? "remote.sqlite";
-			const file = new File([blob], name, { type: "application/octet-stream" });
-			const sources = await parseSQLite(file);
-			if (sources.length === 0) {
-				setRemoteError({
-					kind: "github",
-					title: "Database opened but has no user tables",
-					detail:
-						"The file may be empty or only contain sqlite internal tables.",
-				});
-				return;
-			}
-			onDataLoaded(sources);
-		} catch (e) {
-			const message = e instanceof Error ? e.message : String(e);
-			setRemoteError({
-				kind: "network",
-				title: "Could not reach the server",
-				message:
-					message ||
-					"Network error. Make sure `npm run dev` is running (starts Vite + local API). Check .env.",
-			});
-		} finally {
-			setIsLoading(false);
-			setRemoteAttemptDone(true);
-		}
-	}, [onDataLoaded]);
-
-	useEffect(() => {
-		if (autoLoadStarted.current) return;
-		autoLoadStarted.current = true;
-		void loadFromVercelRemote();
-	}, [loadFromVercelRemote]);
+	const isLoading = remoteLoading || localLoading;
 
 	const processFiles = useCallback(
 		async (files: FileList | File[]) => {
 			setError(null);
-			setRemoteError(null);
-			setIsLoading(true);
+			setLocalLoading(true);
 			const fileArray = Array.from(files);
-			const allSources: DataSource[] = [];
+			const allSources: DataTable[] = [];
 
 			try {
 				for (const file of fileArray) {
@@ -198,7 +56,7 @@ export default function FileUpload({ onDataLoaded }: FileUploadProps) {
 			} catch (e) {
 				setError(e instanceof Error ? e.message : "Failed to parse file.");
 			} finally {
-				setIsLoading(false);
+				setLocalLoading(false);
 			}
 		},
 		[onDataLoaded],
@@ -241,14 +99,16 @@ export default function FileUpload({ onDataLoaded }: FileUploadProps) {
 					<p className="text-slate-500">
 						{remoteAttemptDone
 							? "Upload a SQLite database or load from the configured server"
-							: "Loading your database…"}
+							: "Loading your database\u2026"}
 					</p>
 				</div>
 
 				{!remoteAttemptDone && isLoading && (
 					<div className="flex flex-col items-center justify-center py-24 gap-3 text-slate-500">
 						<div className="w-10 h-10 border-4 border-blue-500 border-t-transparent rounded-full animate-spin" />
-						<span className="text-sm font-medium">Fetching from server…</span>
+						<span className="text-sm font-medium">
+							Fetching from server\u2026
+						</span>
 					</div>
 				)}
 
@@ -270,7 +130,7 @@ export default function FileUpload({ onDataLoaded }: FileUploadProps) {
 							{isLoading ? (
 								<div className="flex flex-col items-center gap-3 text-slate-500">
 									<div className="w-10 h-10 border-4 border-blue-500 border-t-transparent rounded-full animate-spin" />
-									<span className="text-sm font-medium">Working…</span>
+									<span className="text-sm font-medium">Working\u2026</span>
 								</div>
 							) : (
 								<div className="flex flex-col items-center gap-3 text-slate-400 pointer-events-none">
@@ -317,7 +177,7 @@ export default function FileUpload({ onDataLoaded }: FileUploadProps) {
 							</p>
 							<button
 								type="button"
-								onClick={() => void loadFromVercelRemote()}
+								onClick={retry}
 								disabled={isLoading}
 								className="w-full flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-medium text-white bg-slate-800 rounded-lg hover:bg-slate-900 disabled:opacity-50"
 							>

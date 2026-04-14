@@ -72,6 +72,13 @@ export default async function handler(
 
 		const pathEncoded = segments(filePath);
 		const apiUrl = `https://api.github.com/repos/${owner}/${repo}/contents/${pathEncoded}`;
+		const commitsUrl = `https://api.github.com/repos/${owner}/${repo}/commits?per_page=1&path=${encodeURIComponent(filePath)}`;
+
+		const ghHeaders = {
+			Authorization: `Bearer ${token}`,
+			"User-Agent": "data-visualizer-vercel",
+			"X-GitHub-Api-Version": "2022-11-28",
+		} as const;
 
 		console.log("[remote-db] fetching", {
 			owner,
@@ -79,16 +86,23 @@ export default async function handler(
 			pathFromEnv: filePath,
 			pathEncoded,
 			contentsApiUrl: apiUrl,
+			commitsUrl,
 		});
 
-		const ghRes = await fetch(apiUrl, {
-			headers: {
-				Accept: "application/vnd.github.raw",
-				Authorization: `Bearer ${token}`,
-				"User-Agent": "data-visualizer-vercel",
-				"X-GitHub-Api-Version": "2022-11-28",
-			},
-		});
+		const [ghRes, commitsRes] = await Promise.all([
+			fetch(apiUrl, {
+				headers: {
+					...ghHeaders,
+					Accept: "application/vnd.github.raw",
+				},
+			}),
+			fetch(commitsUrl, {
+				headers: {
+					...ghHeaders,
+					Accept: "application/vnd.github+json",
+				},
+			}),
+		]);
 
 		if (!ghRes.ok) {
 			const detail = (await ghRes.text()).slice(0, 800);
@@ -115,6 +129,25 @@ export default async function handler(
 		const buf = Buffer.from(await ghRes.arrayBuffer());
 		const baseName =
 			filePath.split("/").filter(Boolean).pop() ?? "remote.sqlite";
+
+		if (commitsRes.ok) {
+			try {
+				const commits = (await commitsRes.json()) as Array<{
+					commit?: { committer?: { date?: string } };
+				}>;
+				const iso = commits[0]?.commit?.committer?.date;
+				if (iso) {
+					res.setHeader("X-Remote-Db-Commit-Date", iso);
+				}
+			} catch {
+				/* omit header if parse fails */
+			}
+		} else {
+			console.log("[remote-db] commits lookup failed (non-fatal)", {
+				status: commitsRes.status,
+				commitsUrl,
+			});
+		}
 
 		console.log("[remote-db] OK", {
 			owner,
