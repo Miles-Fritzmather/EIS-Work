@@ -47,10 +47,7 @@ function localApiPlugin(): Plugin {
 						res.end(
 							JSON.stringify({
 								error: "Internal server error (local dev)",
-								detail:
-									err instanceof Error
-										? err.message
-										: String(err),
+								detail: err instanceof Error ? err.message : String(err),
 							}),
 						);
 					});
@@ -91,9 +88,7 @@ function localApiPlugin(): Plugin {
 		// Shim VercelRequest fields
 		const shimReq = Object.assign(req, {
 			body,
-			query: Object.fromEntries(
-				new URL(url, "http://localhost").searchParams,
-			),
+			query: Object.fromEntries(new URL(url, "http://localhost").searchParams),
 			cookies: {},
 		});
 
@@ -125,4 +120,6 @@ function localApiPlugin(): Plugin {
 export default defineConfig({
 	plugins: [react(), localApiPlugin()],
 	base: "/",
+	server: { port: 3000 },
+	preview: { port: 3000 },
 });

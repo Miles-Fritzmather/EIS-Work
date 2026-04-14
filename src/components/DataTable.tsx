@@ -27,7 +27,6 @@ import {
 	type ColumnOrderState,
 	type Header,
 	type SortingState,
-	type Updater,
 	type VisibilityState,
 } from "@tanstack/react-table";
 import { useVirtualizer } from "@tanstack/react-virtual";
@@ -43,8 +42,20 @@ import {
 	X,
 } from "lucide-react";
 import { CSSProperties, useEffect, useMemo, useRef, useState } from "react";
-import { DataSource } from "../types";
+import { useActiveTable } from "../providers/activeTable";
 import { formatCellValue } from "../utils/formatCellValue";
+import {
+	defaultDataTablePreferences,
+	type DataTable as DataTableModel,
+} from "../utils/sqlTypes";
+
+const FALLBACK_TABLE: DataTableModel = {
+	id: "__none__",
+	name: "",
+	columns: [],
+	rows: [],
+	preferences: defaultDataTablePreferences,
+};
 
 // ── Draggable column header ───────────────────────────────────────────────────
 
@@ -144,27 +155,24 @@ function FilterCell({ filterId, value, onChange }: FilterCellProps) {
 
 // ── Main DataTable ────────────────────────────────────────────────────────────
 
-interface DataTableProps {
-	source: DataSource;
-	columnVisibility: VisibilityState;
-	onColumnVisibilityChange: (updater: Updater<VisibilityState>) => void;
-	virtualScroll: boolean;
-}
-
 const ROW_HEIGHT = 37; // px — must match the tr height below
 const DEFAULT_PAGE_SIZE = 50;
 
-export default function DataTable({
-	source,
-	columnVisibility,
-	onColumnVisibilityChange,
-	virtualScroll,
-}: DataTableProps) {
+export default function DataTable() {
+	const { activeTable, setTablePreferences } = useActiveTable();
+
+	const columnVisibility = useMemo<VisibilityState>(() => {
+		const vis: VisibilityState = {};
+		for (const col of activeTable.columns) {
+			vis[col] = !activeTable.preferences.hideColumns.includes(col);
+		}
+		return vis;
+	}, [activeTable.columns, activeTable.preferences.hideColumns]);
+
+	const virtualScroll = activeTable.preferences.scrollMode === "infinite";
 	const [sorting, setSorting] = useState<SortingState>([]);
 	const [columnFilters, setColumnFilters] = useState<ColumnFiltersState>([]);
-	const [columnOrder, setColumnOrder] = useState<ColumnOrderState>(
-		source.columns,
-	);
+	const [columnOrder, setColumnOrder] = useState<ColumnOrderState>([]);
 	const [pagination, setPagination] = useState({
 		pageIndex: 0,
 		pageSize: DEFAULT_PAGE_SIZE,
@@ -174,33 +182,37 @@ export default function DataTable({
 	const tableContainerRef = useRef<HTMLDivElement>(null);
 
 	// Reset per-column state when source changes (tab switch uses key prop, but guard anyway)
-	const prevSourceId = useRef(source.id);
-	if (prevSourceId.current !== source.id) {
-		prevSourceId.current = source.id;
+	const prevSourceId = useRef(activeTable.id);
+	if (prevSourceId.current !== activeTable.id) {
+		prevSourceId.current = activeTable.id;
 		setSorting([]);
 		setColumnFilters([]);
-		setColumnOrder(source.columns);
+		setColumnOrder(activeTable.columns);
 		setPagination({ pageIndex: 0, pageSize: DEFAULT_PAGE_SIZE });
 		setFilterInputs({});
 	}
 
 	const columnDefs = useMemo<ColumnDef<Record<string, unknown>>[]>(
 		() =>
-			source.columns.map((col) => ({
+			activeTable.columns.map((col) => ({
 				id: col,
 				accessorKey: col,
 				header: col,
 				filterFn: "includesString",
 				cell: (info) => {
-					const formatted = formatCellValue(col, info.getValue(), source.sqlMeta);
+					const formatted = formatCellValue(
+						col,
+						info.getValue(),
+						activeTable.sqlMeta,
+					);
 					return formatted.content;
 				},
 			})),
-		[source.columns, source.sqlMeta],
+		[activeTable.columns, activeTable.sqlMeta],
 	);
 
 	const table = useReactTable({
-		data: source.rows,
+		data: activeTable.rows,
 		columns: columnDefs,
 		getCoreRowModel: getCoreRowModel(),
 		getSortedRowModel: getSortedRowModel(),
@@ -208,7 +220,14 @@ export default function DataTable({
 		getPaginationRowModel: getPaginationRowModel(),
 		onSortingChange: setSorting,
 		onColumnFiltersChange: setColumnFilters,
-		onColumnVisibilityChange,
+		onColumnVisibilityChange: (updater) => {
+			const next =
+				typeof updater === "function" ? updater(columnVisibility) : updater;
+			const hideColumns = activeTable.columns.filter(
+				(col) => next[col] === false,
+			);
+			setTablePreferences({ hideColumns });
+		},
 		onColumnOrderChange: setColumnOrder,
 		onPaginationChange: setPagination,
 		state: {
@@ -222,7 +241,9 @@ export default function DataTable({
 
 	// In virtual mode use all sorted+filtered rows; in paged mode use current page
 	const pageRows = table.getRowModel().rows;
-	const allSortedRows = virtualScroll ? table.getSortedRowModel().rows : pageRows;
+	const allSortedRows = virtualScroll
+		? table.getSortedRowModel().rows
+		: pageRows;
 	const displayRows = virtualScroll ? allSortedRows : pageRows;
 
 	// ── Virtualizer ─────────────────────────────────────────────────────────────
@@ -286,7 +307,7 @@ export default function DataTable({
 	const visibleColCount = visibleHeaders.filter((h) =>
 		h.column.getIsVisible(),
 	).length;
-	const showRowNumber = columnVisibility["__row_number__"] !== false;
+	const showRowNumber = activeTable.preferences.showRowNumbers;
 
 	// ── Render ────────────────────────────────────────────────────────────────────
 	return (
@@ -386,7 +407,7 @@ export default function DataTable({
 															formatCellValue(
 																cell.column.id,
 																cell.getValue(),
-																source.sqlMeta,
+																activeTable.sqlMeta,
 															).title
 														}
 													>
@@ -435,7 +456,7 @@ export default function DataTable({
 															formatCellValue(
 																cell.column.id,
 																cell.getValue(),
-																source.sqlMeta,
+																activeTable.sqlMeta,
 															).title
 														}
 													>
