@@ -8,15 +8,17 @@ import {
 	useRef,
 	useState,
 } from "react";
+import LoadingDBPage from "../components/LoadingDBPage";
 import type {
 	RemoteApiErrorBody,
 	RemoteErrorState,
 } from "../utils/general-types";
 import { parseSQLite } from "../utils/sqlParser";
-import type {
-	DataTable,
-	DataTablePreferences,
-	TableId,
+import {
+	dataTablePreferencesEqual,
+	type DataTable,
+	type DataTablePreferences,
+	type TableId,
 } from "../utils/sqlTypes";
 
 const REMOTE_DB_API = "/api/remote-db";
@@ -31,7 +33,7 @@ export type LiveDatabaseContextValue = {
 	setRefreshInterval: (interval: number) => void;
 	disableAutoRefresh: () => void;
 	refreshInterval: number | null;
-	refresh: () => void;
+	refresh: () => Promise<void>;
 	lastPulledAt: Date | null;
 	dataUpdatedAt: Date | null;
 	mounted: boolean;
@@ -48,10 +50,11 @@ const LiveDatabaseContext = createContext<LiveDatabaseContextValue | undefined>(
 type LiveDatabaseProviderProps = {
 	children: ReactNode;
 	onRemoteSourcesLoaded?: (sources: DataTable[]) => void;
-	stableTableOrder?: string[];
+	stableTableOrder?: TableId[];
+	alternateTableNames?: Record<TableId, string>;
 };
 
-function sortTables(tables: DataTable[], order: string[]) {
+function sortTables(tables: DataTable[], order: TableId[]) {
 	const [inOrder, rest] = tables.reduce<[DataTable[], DataTable[]]>(
 		([ordered, others], table) => {
 			if (order.includes(table.name)) {
@@ -73,6 +76,7 @@ export function LiveDatabaseProvider({
 	children,
 	onRemoteSourcesLoaded = () => {},
 	stableTableOrder = [],
+	alternateTableNames = {},
 }: LiveDatabaseProviderProps) {
 	const [tables, setTables] = useState<Record<TableId, DataTable>>({});
 	const [isLoading, setIsLoading] = useState(false);
@@ -88,6 +92,7 @@ export function LiveDatabaseProvider({
 
 	const loadFromRemote = useCallback(async () => {
 		setRemoteError(null);
+		setMounted(false);
 		setIsLoading(true);
 		setLastPulledAt(new Date());
 		try {
@@ -183,7 +188,13 @@ export function LiveDatabaseProvider({
 				},
 				{} as Record<TableId, DataTable>,
 			);
-			setTables(nextTables);
+			const alternateNamedTables = Object.fromEntries(
+				Object.entries(nextTables).map(([tableId, table]) => [
+					tableId,
+					{ ...table, name: alternateTableNames[tableId] ?? table.name },
+				]),
+			);
+			setTables(alternateNamedTables);
 			onLoadedRef.current(parsed);
 			if (commitDateIso) {
 				const d = new Date(commitDateIso);
@@ -204,6 +215,7 @@ export function LiveDatabaseProvider({
 		} finally {
 			setIsLoading(false);
 			setRemoteAttemptDone(true);
+			setMounted(true);
 		}
 	}, []);
 
@@ -231,11 +243,18 @@ export function LiveDatabaseProvider({
 			setTables((prev) => {
 				const table = prev[tableId];
 				if (!table) return prev;
+				const merged: DataTablePreferences = {
+					...table.preferences,
+					...preferences,
+				};
+				if (dataTablePreferencesEqual(table.preferences, merged)) {
+					return prev;
+				}
 				return {
 					...prev,
 					[tableId]: {
 						...table,
-						preferences: { ...table.preferences, ...preferences },
+						preferences: merged,
 					},
 				};
 			});
@@ -265,13 +284,7 @@ export function LiveDatabaseProvider({
 	};
 
 	if (!mounted) {
-		return (
-			<div className="min-h-screen bg-slate-950 flex items-center justify-center">
-				<div className="w-9 h-9 border-2 border-slate-700 border-t-slate-200 rounded-full animate-spin" />
-				<br />
-				<span className="text-slate-500">Loading database...</span>
-			</div>
-		);
+		return <LoadingDBPage />;
 	}
 
 	return (

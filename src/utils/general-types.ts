@@ -1,3 +1,10 @@
+import { clsx, type ClassValue } from "clsx";
+import { twMerge } from "tailwind-merge";
+
+export function cn(...inputs: ClassValue[]) {
+	return twMerge(clsx(inputs));
+}
+
 export type RemoteApiErrorBody = {
 	error?: string;
 	code?: string;
@@ -40,3 +47,11 @@ export type RemoteErrorState =
 
 export const TABLE_VIEWS = ["table", "analytics"] as const;
 export type PageView = (typeof TABLE_VIEWS)[number];
+
+/** Theme preference persisted across reloads (Tailwind `class` dark mode). */
+export type PreferredLuminosity = "system" | "dark" | "light";
+
+/**
+ * Simple way of expanding an object type one layer so it shows its children's contents
+ */
+export type ExpandOut<T> = T extends infer R ? { [K in keyof R]: R[K] } : never;

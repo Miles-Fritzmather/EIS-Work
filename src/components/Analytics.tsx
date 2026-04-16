@@ -1,19 +1,18 @@
 import {
 	AlertTriangle,
-	Ban,
 	BarChart2,
+	Check,
 	ChevronDown,
-	ChevronRight,
 	Crosshair,
-	Database,
 	Download,
+	HelpCircle,
 	Layers,
-	Link2,
 	PieChart as PieIcon,
 	RotateCcw,
 	TrendingUp,
+	X,
 } from "lucide-react";
-import { useCallback, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
 	Area,
 	AreaChart,
@@ -34,25 +33,26 @@ import {
 	YAxis,
 } from "recharts";
 import { useActiveTable } from "../providers/activeTable";
-import {
-	defaultDataTablePreferences,
-	type DataTable,
-	type SqlMeta,
-} from "../utils/sqlTypes";
-
-const ANALYTICS_FALLBACK: DataTable = {
-	id: "__none__",
-	name: "",
-	columns: [],
-	rows: [],
-	preferences: defaultDataTablePreferences,
-};
+import type { DataTable } from "../utils/sqlTypes";
 
 // ── Types ──────────────────────────────────────────────────────────────────────
 
 type ChartType = "bar" | "line" | "area" | "pie" | "scatter";
-type Aggregation = "count" | "sum" | "avg" | "min" | "max";
-type RowFlag = "erroneous" | "mistyped";
+type Aggregation = "count" | "sum" | "avg" | "min" | "max" | "stddev";
+type BadgeType = "num" | "text" | "date" | "geo";
+interface ClassifiedColumns {
+	numeric: string[];
+	categorical: string[];
+	id: string[];
+	date: string[];
+	geo: string[];
+}
+
+interface DropdownOption {
+	value: string;
+	label: string;
+	badge?: BadgeType;
+}
 
 const CHART_COLORS = [
 	"#3b82f6",
@@ -66,6 +66,125 @@ const CHART_COLORS = [
 	"#84cc16",
 	"#6366f1",
 ];
+
+const BADGE_STYLES: Record<BadgeType, string> = {
+	num: "bg-blue-50 text-blue-600 border-blue-100",
+	text: "bg-emerald-50 text-emerald-600 border-emerald-100",
+	date: "bg-violet-50 text-violet-600 border-violet-100",
+	geo: "bg-amber-50 text-amber-600 border-amber-100",
+};
+
+// ── Column classification ─────────────────────────────────────────────────────
+
+const ID_PATTERN = /^id$|_id$|Id$|^pk$|^rowid$/i;
+const DATE_TYPE_PATTERN = /date|datetime|timestamp|time/i;
+const DATE_VALUE_PATTERN = /^\d{4}[-/]\d{1,2}[-/]\d{1,2}/;
+const GEO_NAME_PATTERN = /^(lat|latitude|lng|lon|long|longitude|coord)/i;
+
+function looksLikeDate(val: unknown): boolean {
+	if (val == null) return false;
+	const s = String(val);
+	return DATE_VALUE_PATTERN.test(s) && !isNaN(Date.parse(s));
+}
+
+function classifyColumns(source: DataTable): ClassifiedColumns {
+	const result: ClassifiedColumns = {
+		numeric: [],
+		categorical: [],
+		id: [],
+		date: [],
+		geo: [],
+	};
+	const meta = source.sqlMeta;
+
+	if (meta) {
+		const fkFromCols = new Set(meta.foreignKeys.map((fk) => fk.fromColumn));
+		for (const col of source.columns) {
+			const info = meta.columnInfo[col];
+			if (!info) {
+				result.categorical.push(col);
+				continue;
+			}
+
+			if (info.primaryKey || fkFromCols.has(col)) {
+				result.id.push(col);
+				continue;
+			}
+
+			if (DATE_TYPE_PATTERN.test(info.declaredType)) {
+				result.date.push(col);
+				continue;
+			}
+
+			if (GEO_NAME_PATTERN.test(col)) {
+				const sample = source.rows
+					.slice(0, 20)
+					.map((r) => Number(r[col]))
+					.filter((n) => !isNaN(n));
+				if (sample.length > 0 && sample.every((n) => n >= -180 && n <= 180)) {
+					result.geo.push(col);
+					continue;
+				}
+			}
+
+			if (
+				info.affinity === "integer" ||
+				info.affinity === "real" ||
+				info.affinity === "numeric"
+			) {
+				result.numeric.push(col);
+			} else {
+				const sample = source.rows
+					.slice(0, 20)
+					.map((r) => r[col])
+					.filter((v) => v != null);
+				if (sample.length > 0 && sample.every(looksLikeDate)) {
+					result.date.push(col);
+				} else {
+					result.categorical.push(col);
+				}
+			}
+		}
+	} else {
+		for (const col of source.columns) {
+			if (ID_PATTERN.test(col)) {
+				result.id.push(col);
+				continue;
+			}
+
+			const sample = source.rows
+				.slice(0, 20)
+				.map((r) => r[col])
+				.filter((v) => v != null);
+
+			if (sample.length > 0 && sample.every(looksLikeDate)) {
+				result.date.push(col);
+				continue;
+			}
+
+			if (GEO_NAME_PATTERN.test(col)) {
+				const nums = sample.map(Number).filter((n) => !isNaN(n));
+				if (
+					nums.length > 0 &&
+					nums.every((n) => n >= -180 && n <= 180)
+				) {
+					result.geo.push(col);
+					continue;
+				}
+			}
+
+			const isNumeric = sample.some((v) => !isNaN(Number(v)));
+			if (isNumeric) {
+				result.numeric.push(col);
+			} else {
+				result.categorical.push(col);
+			}
+		}
+	}
+
+	return result;
+}
+
 
 // ── Outlier helpers (IQR) ─────────────────────────────────────────────────────
 
@@ -84,17 +203,13 @@ function rowOutlierIndicesForColumn(
 	col: string,
 	exclude: Set<number>,
 ): { index: number; value: number }[] {
-	const nums: number[] = [];
-	const indexByPos: number[] = [];
-	rows.forEach((row, i) => {
-		if (exclude.has(i)) return;
-		const n = Number(row[col]);
-		if (!Number.isNaN(n)) {
-			nums.push(n);
-			indexByPos.push(i);
-		}
-	});
-	const bounds = iqrBounds(nums);
+	const bounds = iqrBounds(
+		rows.flatMap((row, i) => {
+			if (exclude.has(i)) return [];
+			const n = Number(row[col]);
+			return Number.isNaN(n) ? [] : [n];
+		}),
+	);
 	if (!bounds) return [];
 	const out: { index: number; value: number }[] = [];
 	rows.forEach((row, i) => {
@@ -194,7 +309,6 @@ function aggregateRows(
 	xCol: string,
 	yCol: string | null,
 	agg: Aggregation,
-	limit: number,
 	excludeRows: Set<number>,
 ): { x: string; y: number }[] {
 	const groups = new Map<string, unknown[]>();
@@ -221,8 +335,13 @@ function aggregateRows(
 				y = nums.reduce((a, b) => a + b, 0) / nums.length;
 			} else if (agg === "min") {
 				y = Math.min(...nums);
-			} else {
+			} else if (agg === "max") {
 				y = Math.max(...nums);
+			} else if (agg === "stddev") {
+				const mean = nums.reduce((a, b) => a + b, 0) / nums.length;
+				y = Math.sqrt(
+					nums.reduce((a, b) => a + (b - mean) ** 2, 0) / nums.length,
+				);
 			}
 		}
 		result.push({ x: key, y: parseFloat(y.toFixed(4)) });
@@ -235,7 +354,7 @@ function aggregateRows(
 		return a.x.localeCompare(b.x);
 	});
 
-	return result.slice(0, limit);
+	return result;
 }
 
 function scatterRows(
@@ -244,70 +363,140 @@ function scatterRows(
 	yCol: string,
 	limit: number,
 	excludeRows: Set<number>,
-): { x: number; y: number }[] {
-	const pts: { x: number; y: number }[] = [];
+): { x: number; y: number; _rowIdx: number }[] {
+	const pts: { x: number; y: number; _rowIdx: number }[] = [];
 	for (let i = 0; i < rows.length; i++) {
 		if (excludeRows.has(i)) continue;
 		const x = Number(rows[i][xCol]);
 		const y = Number(rows[i][yCol]);
-		if (!isNaN(x) && !isNaN(y)) pts.push({ x, y });
+		if (!isNaN(x) && !isNaN(y)) pts.push({ x, y, _rowIdx: i });
 		if (pts.length >= limit) break;
 	}
 	return pts;
 }
 
-function numericColumns(source: DataTable): string[] {
-	return source.columns.filter((col) => {
-		const sample = source.rows.slice(0, 20).map((r) => r[col]);
-		return sample.some(
-			(v) => v !== null && v !== undefined && !isNaN(Number(v)),
-		);
-	});
-}
-
 // ── Sub-components ─────────────────────────────────────────────────────────────
 
-interface SelectProps {
+function TypeBadge({ type }: { type: BadgeType }) {
+	return (
+		<span
+			className={`text-[10px] font-medium leading-none px-1.5 py-0.5 rounded border shrink-0 ${BADGE_STYLES[type]}`}
+		>
+			{type}
+		</span>
+	);
+}
+
+interface DropdownProps {
 	label: string;
 	value: string;
-	options: { value: string; label: string }[];
+	options: DropdownOption[];
 	onChange: (v: string) => void;
 	disabled?: boolean;
 }
 
-function Select({ label, value, options, onChange, disabled }: SelectProps) {
+function Dropdown({ label, value, options, onChange, disabled }: DropdownProps) {
+	const [open, setOpen] = useState(false);
+	const ref = useRef<HTMLDivElement>(null);
+
+	useEffect(() => {
+		if (!open) return;
+		const handler = (e: MouseEvent) => {
+			if (ref.current && !ref.current.contains(e.target as Node))
+				setOpen(false);
+		};
+		document.addEventListener("mousedown", handler);
+		return () => document.removeEventListener("mousedown", handler);
+	}, [open]);
+
+	const selected = options.find((o) => o.value === value);
+
 	return (
-		<div className="flex flex-col gap-1">
+		<div className="flex flex-col gap-1" ref={ref}>
 			<label className="text-xs font-medium text-slate-500 uppercase tracking-wide">
 				{label}
 			</label>
-			<select
-				value={value}
-				onChange={(e) => onChange(e.target.value)}
-				disabled={disabled}
-				className="px-3 py-2 text-sm bg-white border border-slate-200 rounded-lg text-slate-700 focus:outline-none focus:ring-2 focus:ring-blue-400 focus:border-transparent disabled:opacity-50 disabled:cursor-not-allowed"
-			>
-				{options.map((opt) => (
-					<option key={opt.value} value={opt.value}>
-						{opt.label}
-					</option>
-				))}
-			</select>
+			<div className="relative">
+				<button
+					type="button"
+					onClick={() => !disabled && setOpen(!open)}
+					disabled={disabled}
+					className="w-full flex items-center justify-between gap-2 px-3 py-2 text-sm bg-white border border-slate-200 rounded-lg text-slate-700 hover:border-slate-300 focus:outline-none focus:ring-2 focus:ring-blue-400 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
+				>
+					<span className="flex items-center gap-2 truncate min-w-0">
+						{selected ? (
+							<>
+								<span className="truncate">{selected.label}</span>
+								{selected.badge && <TypeBadge type={selected.badge} />}
+							</>
+						) : (
+							<span className="text-slate-400">— select column —</span>
+						)}
+					</span>
+					<ChevronDown
+						size={14}
+						className={`shrink-0 text-slate-400 transition-transform ${open ? "rotate-180" : ""}`}
+					/>
+				</button>
+				{open && (
+					<div className="absolute z-30 mt-1 w-full bg-white border border-slate-200 rounded-lg shadow-lg max-h-56 overflow-y-auto">
+						{options.map((opt) => (
+							<button
+								key={opt.value}
+								type="button"
+								onClick={() => {
+									onChange(opt.value);
+									setOpen(false);
+								}}
+								className={`w-full flex items-center gap-2 px-3 py-2 text-sm text-left transition-colors ${
+									opt.value === value
+										? "bg-blue-50 text-blue-700"
+										: "text-slate-700 hover:bg-slate-50"
+								}`}
+							>
+								<span className="truncate flex-1 min-w-0">{opt.label}</span>
+								{opt.badge && <TypeBadge type={opt.badge} />}
+								{opt.value === value && (
+									<Check size={14} className="shrink-0 text-blue-600" />
+								)}
+							</button>
+						))}
+					</div>
+				)}
+			</div>
 		</div>
 	);
 }
 
+// ── Chart ──────────────────────────────────────────────────────────────────────
+
 const TOOLTIP_STYLE = {
-	contentStyle: { borderRadius: 8, border: "1px solid #e2e8f0", fontSize: 12 },
+	contentStyle: {
+		borderRadius: 8,
+		border: "1px solid #e2e8f0",
+		fontSize: 12,
+	},
 	labelStyle: { fontWeight: 600 },
 };
+
+function buildYAxisLabel(agg: Aggregation, yCol: string): string {
+	if (agg === "count") return "Count";
+	if (agg === "stddev") return `Std Dev of ${yCol}`;
+	const prefix = agg.charAt(0).toUpperCase() + agg.slice(1);
+	return `${prefix} of ${yCol}`;
+}
 
 interface ChartRendererProps {
 	chartType: ChartType;
 	data: { x: string; y: number }[];
-	scatterData: { x: number; y: number }[];
+	scatterData: { x: number; y: number; _rowIdx: number }[];
 	xCol: string;
 	yCol: string;
+	xLabel: string;
+	yLabel: string;
+	outlierXValues: Set<string>;
+	scatterOutlierData: { x: number; y: number }[];
+	isXDate: boolean;
 }
 
 function ChartRenderer({
@@ -316,6 +505,11 @@ function ChartRenderer({
 	scatterData,
 	xCol,
 	yCol,
+	xLabel,
+	yLabel,
+	outlierXValues,
+	scatterOutlierData,
+	isXDate,
 }: ChartRendererProps) {
 	const isEmpty =
 		chartType === "scatter" ? scatterData.length === 0 : data.length === 0;
@@ -328,15 +522,61 @@ function ChartRenderer({
 		);
 	}
 
-	const tickFormatter = (v: string) =>
-		String(v).length > 12 ? String(v).slice(0, 12) + "…" : v;
+	const tickFormatter = (v: string) => {
+		if (isXDate) {
+			const d = new Date(v);
+			if (!isNaN(d.getTime())) {
+				return `${String(d.getMonth() + 1).padStart(2, "0")}/${String(d.getDate()).padStart(2, "0")}/${d.getFullYear()}`;
+			}
+		}
+		return String(v).length > 12 ? `${String(v).slice(0, 12)}…` : v;
+	};
+
+	const xAxisLabel = xLabel
+		? {
+				value: xLabel,
+				position: "insideBottom" as const,
+				offset: -45,
+				fontSize: 12,
+				fill: "#64748b",
+			}
+		: undefined;
+	const yAxisLabel = yLabel
+		? {
+				value: yLabel,
+				angle: -90,
+				position: "insideLeft" as const,
+				offset: 4,
+				fontSize: 12,
+				fill: "#64748b",
+				style: { textAnchor: "middle" as const },
+			}
+		: undefined;
+
+	/* eslint-disable @typescript-eslint/no-explicit-any */
+	const outlierDot = (props: any) => {
+		const { cx, cy, payload, key } = props;
+		if (!outlierXValues.has(payload?.x)) return <circle key={key} r={0} />;
+		return (
+			<circle
+				key={key}
+				cx={cx}
+				cy={cy}
+				r={6}
+				fill="none"
+				stroke="#eab308"
+				strokeWidth={2}
+			/>
+		);
+	};
+	/* eslint-enable @typescript-eslint/no-explicit-any */
 
 	if (chartType === "bar") {
 		return (
 			<ResponsiveContainer width="100%" height="100%">
 				<BarChart
 					data={data}
-					margin={{ top: 10, right: 20, bottom: 60, left: 10 }}
+					margin={{ top: 10, right: 20, bottom: 200, left: 40 }}
 				>
 					<CartesianGrid strokeDasharray="3 3" stroke="#f1f5f9" />
 					<XAxis
@@ -345,12 +585,24 @@ function ChartRenderer({
 						angle={-35}
 						textAnchor="end"
 						tickFormatter={tickFormatter}
+						label={xAxisLabel}
+						tickMargin={8}
 					/>
-					<YAxis tick={{ fontSize: 11 }} />
+					<YAxis tick={{ fontSize: 11 }} label={yAxisLabel} />
 					<Tooltip {...TOOLTIP_STYLE} />
 					<Bar dataKey="y" name={yCol} fill="#3b82f6" radius={[4, 4, 0, 0]}>
-						{data.map((_, i) => (
-							<Cell key={i} fill={CHART_COLORS[i % CHART_COLORS.length]} />
+						{data.map((entry, i) => (
+							<Cell
+								key={i}
+								fill={CHART_COLORS[i % CHART_COLORS.length]}
+								stroke={
+									outlierXValues.has(entry.x) ? "#eab308" : "transparent"
+								}
+								strokeWidth={outlierXValues.has(entry.x) ? 2 : 0}
+								strokeDasharray={
+									outlierXValues.has(entry.x) ? "4 2" : undefined
+								}
+							/>
 						))}
 					</Bar>
 				</BarChart>
@@ -363,7 +615,7 @@ function ChartRenderer({
 			<ResponsiveContainer width="100%" height="100%">
 				<LineChart
 					data={data}
-					margin={{ top: 10, right: 20, bottom: 60, left: 10 }}
+					margin={{ top: 10, right: 20, bottom: 200, left: 40 }}
 				>
 					<CartesianGrid strokeDasharray="3 3" stroke="#f1f5f9" />
 					<XAxis
@@ -372,17 +624,19 @@ function ChartRenderer({
 						angle={-35}
 						textAnchor="end"
 						tickFormatter={tickFormatter}
+						label={xAxisLabel}
+						tickMargin={8}
 					/>
-					<YAxis tick={{ fontSize: 11 }} />
+					<YAxis tick={{ fontSize: 11 }} label={yAxisLabel} />
 					<Tooltip {...TOOLTIP_STYLE} />
-					<Legend />
+					<Legend wrapperStyle={{ paddingTop: 60 }} />
 					<Line
 						type="monotone"
 						dataKey="y"
 						name={yCol}
 						stroke="#3b82f6"
 						strokeWidth={2}
-						dot={false}
+						dot={outlierXValues.size > 0 ? outlierDot : false}
 						activeDot={{ r: 4 }}
 					/>
 				</LineChart>
@@ -395,10 +649,16 @@ function ChartRenderer({
 			<ResponsiveContainer width="100%" height="100%">
 				<AreaChart
 					data={data}
-					margin={{ top: 10, right: 20, bottom: 60, left: 10 }}
+					margin={{ top: 10, right: 20, bottom: 200, left: 40 }}
 				>
 					<defs>
-						<linearGradient id="areaGradAnalytics" x1="0" y1="0" x2="0" y2="1">
+						<linearGradient
+							id="areaGradAnalytics"
+							x1="0"
+							y1="0"
+							x2="0"
+							y2="1"
+						>
 							<stop offset="5%" stopColor="#3b82f6" stopOpacity={0.3} />
 							<stop offset="95%" stopColor="#3b82f6" stopOpacity={0} />
 						</linearGradient>
@@ -410,10 +670,12 @@ function ChartRenderer({
 						angle={-35}
 						textAnchor="end"
 						tickFormatter={tickFormatter}
+						label={xAxisLabel}
+						tickMargin={8}
 					/>
-					<YAxis tick={{ fontSize: 11 }} />
+					<YAxis tick={{ fontSize: 11 }} label={yAxisLabel} />
 					<Tooltip {...TOOLTIP_STYLE} />
-					<Legend />
+					<Legend wrapperStyle={{ paddingTop: 60 }} />
 					<Area
 						type="monotone"
 						dataKey="y"
@@ -421,6 +683,7 @@ function ChartRenderer({
 						stroke="#3b82f6"
 						strokeWidth={2}
 						fill="url(#areaGradAnalytics)"
+						dot={outlierXValues.size > 0 ? outlierDot : false}
 					/>
 				</AreaChart>
 			</ResponsiveContainer>
@@ -443,8 +706,15 @@ function ChartRenderer({
 						}
 						labelLine={false}
 					>
-						{data.map((_, i) => (
-							<Cell key={i} fill={CHART_COLORS[i % CHART_COLORS.length]} />
+						{data.map((entry, i) => (
+							<Cell
+								key={i}
+								fill={CHART_COLORS[i % CHART_COLORS.length]}
+								stroke={
+									outlierXValues.has(entry.x) ? "#eab308" : "transparent"
+								}
+								strokeWidth={outlierXValues.has(entry.x) ? 3 : 0}
+							/>
 						))}
 					</Pie>
 					<Tooltip {...TOOLTIP_STYLE} formatter={(v, n) => [v, n]} />
@@ -456,22 +726,45 @@ function ChartRenderer({
 	if (chartType === "scatter") {
 		return (
 			<ResponsiveContainer width="100%" height="100%">
-				<ScatterChart margin={{ top: 10, right: 20, bottom: 20, left: 10 }}>
+				<ScatterChart
+					margin={{ top: 10, right: 20, bottom: 160, left: 40 }}
+				>
 					<CartesianGrid strokeDasharray="3 3" stroke="#f1f5f9" />
 					<XAxis
 						type="number"
 						dataKey="x"
 						name={xCol}
 						tick={{ fontSize: 11 }}
+						label={xAxisLabel}
+						tickMargin={8}
 					/>
 					<YAxis
 						type="number"
 						dataKey="y"
 						name={yCol}
 						tick={{ fontSize: 11 }}
+						label={yAxisLabel}
 					/>
 					<Tooltip {...TOOLTIP_STYLE} cursor={{ strokeDasharray: "3 3" }} />
 					<Scatter data={scatterData} fill="#3b82f6" opacity={0.6} />
+					{scatterOutlierData.length > 0 && (
+						<Scatter
+							data={scatterOutlierData}
+							fill="transparent"
+							legendType="none"
+							/* eslint-disable-next-line @typescript-eslint/no-explicit-any */
+							shape={(props: any) => (
+								<circle
+									cx={props.cx}
+									cy={props.cy}
+									r={8}
+									fill="none"
+									stroke="#eab308"
+									strokeWidth={2}
+								/>
+							)}
+						/>
+					)}
 				</ScatterChart>
 			</ResponsiveContainer>
 		);
@@ -480,118 +773,196 @@ function ChartRenderer({
 	return null;
 }
 
-function SqlRelationshipsPanel({
-	meta,
-	tableName,
-	siblingSources,
-	onOpenSource,
-}: {
-	meta: SqlMeta;
-	tableName: string;
-	siblingSources: DataTable[];
-	onOpenSource?: (id: string) => void;
-}) {
-	return (
-		<div className="rounded-lg border border-slate-200 bg-slate-50/80 p-3 space-y-2">
-			<div className="flex items-center gap-2 text-xs font-semibold text-slate-600 uppercase tracking-wide">
-				<Database size={14} className="text-slate-500" />
-				Relational context (SQLite)
-			</div>
-			<p className="text-xs text-slate-600 leading-relaxed">
-				Table{" "}
-				<span className="font-mono font-medium text-slate-800">
-					{tableName}
-				</span>
-				{meta.foreignKeys.length > 0
-					? " links to other tables via foreign keys. Values in the “from” column reference rows in the named table."
-					: " has no foreign keys declared in the schema."}
-			</p>
-			{meta.foreignKeys.length > 0 && (
-				<ul className="text-xs space-y-1.5 max-h-32 overflow-y-auto">
-					{meta.foreignKeys.map((fk, i) => (
-						<li key={i} className="flex items-start gap-1.5 text-slate-700">
-							<Link2 size={12} className="shrink-0 mt-0.5 text-blue-600" />
-							<span>
-								<span className="font-mono bg-white px-1 rounded border border-slate-100">
-									{fk.fromColumn}
-								</span>
-								{" → "}
-								<span className="font-mono">
-									{fk.refTable}.{fk.refColumn}
-								</span>
-								{fk.composite ? " (composite key)" : ""}
-							</span>
-						</li>
-					))}
-				</ul>
-			)}
-			{siblingSources.length > 0 && (
-				<div className="pt-1 border-t border-slate-200">
-					<p className="text-[11px] text-slate-500 mb-1.5">
-						Other tables in this database (open a tab to chart it):
-					</p>
-					<div className="flex flex-wrap gap-1">
-						{siblingSources.map((s) => (
-							<button
-								key={s.id}
-								type="button"
-								disabled={!onOpenSource}
-								onClick={() => onOpenSource?.(s.id)}
-								className="text-[11px] px-2 py-0.5 rounded-md bg-white border border-slate-200 text-slate-700 hover:bg-blue-50 hover:border-blue-200 disabled:opacity-60 disabled:hover:bg-white"
-							>
-								{s.name}
-							</button>
-						))}
-					</div>
-				</div>
-			)}
-		</div>
-	);
-}
+// ── Help Modal ─────────────────────────────────────────────────────────────────
 
-function HowChartingWorks({
-	open,
-	onToggle,
-}: {
-	open: boolean;
-	onToggle: () => void;
-}) {
+const AGG_CARDS: {
+	name: string;
+	color: string;
+	desc: string;
+	detail: string;
+	useCase: string;
+}[] = [
+	{
+		name: "Count",
+		color: "text-blue-600",
+		desc: "Counts how many rows fall into each group.",
+		detail:
+			"Each X-axis bucket shows the number of rows that share that value. No numeric Y column is needed.",
+		useCase: "How many orders came from each region?",
+	},
+	{
+		name: "Sum",
+		color: "text-emerald-600",
+		desc: "Adds up all numeric values in a group into one total.",
+		detail:
+			"For each X-axis bucket, the Y values of every row in that group are added together into a single bar, point, or slice.",
+		useCase: "Total revenue per product category",
+	},
+	{
+		name: "Average",
+		color: "text-violet-600",
+		desc: "Calculates the arithmetic mean of values in each group.",
+		detail:
+			"The sum of all Y values in the bucket is divided by the number of rows, producing the typical value for that group.",
+		useCase: "Average test score per class",
+	},
+	{
+		name: "Min",
+		color: "text-amber-600",
+		desc: "Finds the smallest value in each group.",
+		detail:
+			"Out of all Y values that belong to a bucket, only the lowest one is kept and displayed.",
+		useCase: "Cheapest item in each department",
+	},
+	{
+		name: "Max",
+		color: "text-rose-600",
+		desc: "Finds the largest value in each group.",
+		detail:
+			"Out of all Y values that belong to a bucket, only the highest one is kept and displayed.",
+		useCase: "Peak temperature per month",
+	},
+	{
+		name: "Std Dev",
+		color: "text-cyan-600",
+		desc: "Measures how spread out values are within each group.",
+		detail:
+			"Computes the population standard deviation of all Y values in the bucket. A low value means data points are clustered near the mean; a high value means they are spread out.",
+		useCase: "Consistency of delivery times per warehouse",
+	},
+];
+
+function HelpModal({ onClose }: { onClose: () => void }) {
+	const backdropRef = useRef<HTMLDivElement>(null);
+
+	useEffect(() => {
+		const handleKey = (e: KeyboardEvent) => {
+			if (e.key === "Escape") onClose();
+		};
+		document.addEventListener("keydown", handleKey);
+		return () => document.removeEventListener("keydown", handleKey);
+	}, [onClose]);
+
 	return (
-		<div className="rounded-lg border border-blue-100 bg-blue-50/50 overflow-hidden">
-			<button
-				type="button"
-				onClick={onToggle}
-				className="w-full flex items-center gap-2 px-3 py-2 text-left text-xs font-semibold text-blue-900 hover:bg-blue-50/80"
-			>
-				{open ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
-				How graph creation works
-			</button>
-			{open && (
-				<div className="px-3 pb-3 pt-0 text-xs text-blue-900/85 space-y-2 leading-relaxed">
-					<ol className="list-decimal list-inside space-y-1.5">
-						<li>
-							<strong>Chart type</strong> picks the visual: categories use bar,
-							line, area, or pie; scatter needs two numeric axes.
-						</li>
-						<li>
-							<strong>X axis</strong> is the bucket: text or numbers are grouped
-							by this column’s value (one bar or slice per distinct value).
-						</li>
-						<li>
-							<strong>Y axis</strong> is what you measure: row count, or sum /
-							average / min / max of a numeric column within each X bucket.
-						</li>
-						<li>
-							<strong>Category limit</strong> trims to the first N buckets after
-							sorting (useful for wide dimensions).
-						</li>
-					</ol>
-					<p className="text-[11px] text-blue-800/80 border-t border-blue-100 pt-2">
-						Rows excluded under “Possible outliers” are omitted from grouping
-						and scatter points, so the chart reflects your cleaned subset.
-					</p>
+		<div
+			ref={backdropRef}
+			onClick={(e) => {
+				if (e.target === backdropRef.current) onClose();
+			}}
+			className="fixed inset-0 z-50 flex items-center justify-center bg-black/30 backdrop-blur-sm"
+		>
+			<div className="bg-white rounded-2xl shadow-xl border border-slate-200 max-w-xl w-full mx-4 max-h-[85vh] overflow-y-auto">
+				<div className="flex items-center justify-between px-5 py-4 border-b border-slate-100 sticky top-0 bg-white rounded-t-2xl z-10">
+					<h2 className="text-base font-semibold text-slate-800">
+						How to use Analytics
+					</h2>
+					<button
+						type="button"
+						onClick={onClose}
+						className="p-1 rounded-lg text-slate-400 hover:text-slate-600 hover:bg-slate-100"
+					>
+						<X size={18} />
+					</button>
 				</div>
-			)}
+
+				<div className="px-5 py-5 text-sm text-slate-700 space-y-6 leading-relaxed">
+					{/* Creating a chart */}
+					<section>
+						<h3 className="font-semibold text-slate-800 mb-2">
+							Creating a chart
+						</h3>
+						<ol className="list-decimal list-inside space-y-1.5 text-slate-600">
+							<li>
+								<strong className="text-slate-700">Chart type</strong> picks the
+								visual: categories use bar, line, area, or pie; scatter needs two
+								numeric axes.
+							</li>
+							<li>
+								<strong className="text-slate-700">X axis</strong> is the
+								grouping dimension: each distinct value becomes one bar, slice,
+								or point along the horizontal axis.
+							</li>
+							<li>
+								<strong className="text-slate-700">Y axis</strong> is what you
+								measure: row count, or an aggregation of a numeric column within
+								each X group.
+							</li>
+						</ol>
+					</section>
+
+					{/* Aggregation functions */}
+					<section>
+						<h3 className="font-semibold text-slate-800 mb-2">
+							Aggregation functions
+						</h3>
+						<p className="text-slate-500 text-xs mb-3">
+							When multiple rows share the same X value, an aggregation reduces
+							them to a single data point on the chart.
+						</p>
+						<div className="space-y-2">
+							{AGG_CARDS.map((card) => (
+								<div
+									key={card.name}
+									className="rounded-lg border border-slate-100 bg-slate-50/60 px-3.5 py-2.5"
+								>
+									<p>
+										<strong className={card.color}>{card.name}</strong>
+										{" — "}
+										{card.desc}
+									</p>
+									<p className="text-xs text-slate-500 mt-0.5">
+										{card.detail}
+									</p>
+									<p className="text-xs italic text-slate-400 mt-1">
+										Example: "{card.useCase}"
+									</p>
+								</div>
+							))}
+						</div>
+					</section>
+
+					{/* Column types */}
+					<section>
+						<h3 className="font-semibold text-slate-800 mb-2">Column types</h3>
+						<p className="text-slate-600 mb-2">
+							Columns are automatically classified by type. Primary keys, foreign
+							keys, and ID-like columns are hidden from the axis selectors.
+						</p>
+						<div className="grid grid-cols-2 gap-2">
+							{(
+								[
+									["num", "Integers and decimals"],
+									["text", "Text and categories"],
+									["date", "Dates and timestamps"],
+									["geo", "Geographic coordinates"],
+								] as const
+							).map(([badge, desc]) => (
+								<div
+									key={badge}
+									className="flex items-center gap-2 rounded-md border border-slate-100 bg-slate-50/60 px-3 py-2"
+								>
+									<TypeBadge type={badge} />
+									<span className="text-xs text-slate-600">{desc}</span>
+								</div>
+							))}
+						</div>
+					</section>
+
+					{/* Outlier detection */}
+					<section>
+						<h3 className="font-semibold text-slate-800 mb-2">
+							Outlier detection
+						</h3>
+						<p className="text-slate-600">
+							The outlier panel uses a simple IQR rule (values beyond 1.5x the
+							interquartile range) on the scan column. Detected outliers are
+							highlighted on the chart with a yellow ring. You can exclude them
+							individually using checkboxes, or all at once with the bulk action
+							buttons.
+						</p>
+					</section>
+				</div>
+			</div>
 		</div>
 	);
 }
@@ -611,65 +982,122 @@ const CHART_TYPES: {
 ];
 
 export default function Analytics() {
-	const { activeTable, changeActiveTable } = useActiveTable();
+	const { activeTable } = useActiveTable();
 
 	const [chartType, setChartType] = useState<ChartType>("bar");
 	const [xCol, setXCol] = useState("");
 	const [yCol, setYCol] = useState("");
 	const [aggregation, setAggregation] = useState<Aggregation>("count");
-	const [limit, setLimit] = useState(20);
-	const [helpOpen, setHelpOpen] = useState(true);
+	const [helpOpen, setHelpOpen] = useState(false);
 	const [outlierScanCol, setOutlierScanCol] = useState("");
 	const [excludedRows, setExcludedRows] = useState<Set<number>>(
 		() => new Set(),
 	);
-	const [rowFlags, setRowFlags] = useState<Record<number, RowFlag>>({});
 	const [exportBusy, setExportBusy] = useState(false);
 
 	const chartWrapRef = useRef<HTMLDivElement>(null);
 
-	const numCols = useMemo(() => numericColumns(activeTable), [activeTable]);
+	const classified = useMemo(
+		() => classifyColumns(activeTable),
+		[activeTable],
+	);
 
-	const allColOptions = [
-		{ value: "", label: "— select column —" },
-		...activeTable.columns.map((c) => ({ value: c, label: c })),
-	];
+	const allNumericLike = useMemo(
+		() => [...classified.numeric, ...classified.geo],
+		[classified.numeric, classified.geo],
+	);
 
-	const numColOptions = [
-		{ value: "", label: "— select column —" },
-		...numCols.map((c) => ({ value: c, label: c })),
-	];
+	// ── Dropdown options ────────────────────────────────────────────────────
 
-	const yOptions = [
-		{ value: "__count__", label: "Count (rows)" },
-		...numCols.map((c) => ({ value: c, label: c })),
-	];
+	const xColOptions = useMemo((): DropdownOption[] => {
+		if (chartType === "scatter") {
+			return [
+				{ value: "", label: "— select column —" },
+				...classified.numeric.map((c) => ({
+					value: c,
+					label: c,
+					badge: "num" as const,
+				})),
+				...classified.geo.map((c) => ({
+					value: c,
+					label: c,
+					badge: "geo" as const,
+				})),
+			];
+		}
+		return [
+			{ value: "", label: "— select column —" },
+			...classified.categorical.map((c) => ({
+				value: c,
+				label: c,
+				badge: "text" as const,
+			})),
+			...classified.date.map((c) => ({
+				value: c,
+				label: c,
+				badge: "date" as const,
+			})),
+			...classified.numeric.map((c) => ({
+				value: c,
+				label: c,
+				badge: "num" as const,
+			})),
+			...classified.geo.map((c) => ({
+				value: c,
+				label: c,
+				badge: "geo" as const,
+			})),
+		];
+	}, [chartType, classified]);
 
-	const aggOptions: { value: Aggregation; label: string }[] = [
+	const yColOptions = useMemo((): DropdownOption[] => {
+		if (chartType === "scatter") {
+			return [
+				{ value: "", label: "— select column —" },
+				...classified.numeric.map((c) => ({
+					value: c,
+					label: c,
+					badge: "num" as const,
+				})),
+				...classified.geo.map((c) => ({
+					value: c,
+					label: c,
+					badge: "geo" as const,
+				})),
+			];
+		}
+		return [
+			{ value: "__count__", label: "Count (rows)" },
+			...classified.numeric.map((c) => ({
+				value: c,
+				label: c,
+				badge: "num" as const,
+			})),
+		];
+	}, [chartType, classified]);
+
+	const aggOptions: DropdownOption[] = [
 		{ value: "count", label: "Count" },
 		{ value: "sum", label: "Sum" },
 		{ value: "avg", label: "Average" },
 		{ value: "min", label: "Min" },
 		{ value: "max", label: "Max" },
-	];
-
-	const limitOptions = [
-		{ value: "0", label: "All" },
-		...[10, 20, 50, 100].map((n) => ({ value: String(n), label: `Top ${n}` })),
+		{ value: "stddev", label: "Std Dev" },
 	];
 
 	const effectiveYCol = yCol === "__count__" ? null : yCol;
 	const effectiveAgg: Aggregation =
 		yCol === "__count__" ? "count" : aggregation;
-
 	const isScatter = chartType === "scatter";
+
+	// ── Outliers ────────────────────────────────────────────────────────────
 
 	const outlierColEffective = useMemo(() => {
 		if (outlierScanCol) return outlierScanCol;
 		if (isScatter && yCol && yCol !== "__count__") return yCol;
 		if (!isScatter && effectiveYCol) return effectiveYCol;
-		return numCols[0] ?? "";
-	}, [outlierScanCol, isScatter, yCol, effectiveYCol, numCols]);
+		return allNumericLike[0] ?? "";
+	}, [outlierScanCol, isScatter, yCol, effectiveYCol, allNumericLike]);
 
 	const suggestedOutliers = useMemo(() => {
 		if (!outlierColEffective) return [] as { index: number; detail: string }[];
@@ -679,10 +1107,7 @@ export default function Analytics() {
 				xCol,
 				yCol,
 				excludedRows,
-			).map(({ index, reason }) => ({
-				index,
-				detail: reason,
-			}));
+			).map(({ index, reason }) => ({ index, detail: reason }));
 		}
 		return rowOutlierIndicesForColumn(
 			activeTable.rows,
@@ -701,6 +1126,8 @@ export default function Analytics() {
 		excludedRows,
 	]);
 
+	// ── Chart data ──────────────────────────────────────────────────────────
+
 	const chartData = useMemo(() => {
 		if (!xCol || chartType === "scatter") return [];
 		return aggregateRows(
@@ -708,18 +1135,9 @@ export default function Analytics() {
 			xCol,
 			effectiveYCol,
 			effectiveAgg,
-			limit === 0 ? Infinity : limit,
 			excludedRows,
 		);
-	}, [
-		activeTable.rows,
-		xCol,
-		effectiveYCol,
-		effectiveAgg,
-		limit,
-		chartType,
-		excludedRows,
-	]);
+	}, [activeTable.rows, xCol, effectiveYCol, effectiveAgg, chartType, excludedRows]);
 
 	const scatterData = useMemo(() => {
 		if (chartType !== "scatter" || !xCol || !yCol || yCol === "__count__")
@@ -727,20 +1145,34 @@ export default function Analytics() {
 		return scatterRows(activeTable.rows, xCol, yCol, 2000, excludedRows);
 	}, [activeTable.rows, xCol, yCol, chartType, excludedRows]);
 
+	const outlierXValuesFromDetector = useMemo(() => {
+		if (chartType === "scatter" || suggestedOutliers.length === 0)
+			return new Set<string>();
+		return new Set(
+			suggestedOutliers.map(({ index }) =>
+				String(activeTable.rows[index][xCol] ?? "(empty)"),
+			),
+		);
+	}, [chartType, suggestedOutliers, activeTable.rows, xCol]);
+
+	const scatterOutlierData = useMemo(() => {
+		if (chartType !== "scatter" || !xCol || !yCol || yCol === "__count__")
+			return [];
+		return suggestedOutliers.flatMap(({ index }) => {
+			const row = activeTable.rows[index];
+			const x = Number(row[xCol]);
+			const y = Number(row[yCol]);
+			return !isNaN(x) && !isNaN(y) ? [{ x, y, _rowIdx: index }] : [];
+		});
+	}, [chartType, xCol, yCol, activeTable.rows, suggestedOutliers]);
+
+	// ── Actions ─────────────────────────────────────────────────────────────
+
 	const toggleExcludeRow = useCallback((i: number) => {
 		setExcludedRows((prev) => {
 			const next = new Set(prev);
 			if (next.has(i)) next.delete(i);
 			else next.add(i);
-			return next;
-		});
-	}, []);
-
-	const setFlag = useCallback((i: number, flag: RowFlag | null) => {
-		setRowFlags((prev) => {
-			const next = { ...prev };
-			if (flag == null) delete next[i];
-			else next[i] = flag;
 			return next;
 		});
 	}, []);
@@ -758,11 +1190,7 @@ export default function Analytics() {
 	}, []);
 
 	const canExportChart =
-		(isScatter &&
-			xCol &&
-			yCol &&
-			yCol !== "__count__" &&
-			scatterData.length > 0) ||
+		(isScatter && xCol && yCol && yCol !== "__count__" && scatterData.length > 0) ||
 		(!isScatter && xCol && chartData.length > 0);
 
 	const handleDownloadPng = useCallback(async () => {
@@ -778,10 +1206,29 @@ export default function Analytics() {
 		}
 	}, [activeTable.name]);
 
-	const outlierScanOptions = [
-		{ value: "", label: "— auto (Y column) —" },
-		...numCols.map((c) => ({ value: c, label: c })),
-	];
+	const outlierScanOptions = useMemo(
+		(): DropdownOption[] => [
+			{ value: "", label: "— auto (Y column) —" },
+			...classified.numeric.map((c) => ({
+				value: c,
+				label: c,
+				badge: "num" as const,
+			})),
+			...classified.geo.map((c) => ({
+				value: c,
+				label: c,
+				badge: "geo" as const,
+			})),
+		],
+		[classified.numeric, classified.geo],
+	);
+
+	const isXDate = classified.date.includes(xCol);
+	const xLabel = xCol || "";
+	const yLabel = isScatter
+		? yCol || ""
+		: buildYAxisLabel(effectiveAgg, effectiveYCol ?? "rows");
+	const displayYCol = isScatter ? yCol : yCol === "__count__" ? "Count" : yCol;
 
 	if (!activeTable) {
 		return (
@@ -793,23 +1240,22 @@ export default function Analytics() {
 
 	return (
 		<div className="flex h-full overflow-hidden">
-			{/* Controls panel */}
-			<div className="w-72 shrink-0 bg-white border-r border-slate-200 overflow-y-auto p-4 flex flex-col gap-4">
-				<HowChartingWorks
-					open={helpOpen}
-					onToggle={() => setHelpOpen((v) => !v)}
-				/>
+			{helpOpen && <HelpModal onClose={() => setHelpOpen(false)} />}
 
-				{activeTable.sqlMeta && (
-					<SqlRelationshipsPanel
-						meta={activeTable.sqlMeta}
-						tableName={activeTable.name}
-						siblingSources={Object.values(activeTable).filter(
-							(s) => s.id !== activeTable.id,
-						)}
-						onOpenSource={(id) => changeActiveTable(id)}
-					/>
-				)}
+			{/* ── Controls panel ─────────────────────────────────────────── */}
+			<div className="w-72 shrink-0 bg-white border-r border-slate-200 overflow-y-auto p-4 flex flex-col gap-4">
+				{/* Header */}
+				<div className="flex items-center justify-between">
+					<h2 className="text-sm font-semibold text-slate-700">Analytics</h2>
+					<button
+						type="button"
+						onClick={() => setHelpOpen(true)}
+						title="How to use Analytics"
+						className="p-1.5 rounded-lg text-slate-400 hover:text-blue-600 hover:bg-blue-50 transition-colors"
+					>
+						<HelpCircle size={16} />
+					</button>
+				</div>
 
 				{/* Chart type */}
 				<div>
@@ -836,31 +1282,34 @@ export default function Analytics() {
 					</div>
 				</div>
 
-				<Select
+				{/* Axis selectors */}
+				<Dropdown
 					label={isScatter ? "X axis (numeric)" : "X axis / category"}
 					value={xCol}
-					options={isScatter ? numColOptions : allColOptions}
+					options={xColOptions}
 					onChange={setXCol}
 				/>
 
 				{isScatter ? (
-					<Select
+					<Dropdown
 						label="Y axis (numeric)"
 						value={yCol}
-						options={numColOptions}
+						options={yColOptions}
 						onChange={setYCol}
 					/>
 				) : (
-					<Select
+					<Dropdown
 						label="Y axis / value"
 						value={yCol || "__count__"}
-						options={yOptions}
-						onChange={(v) => setYCol(v === "__count__" ? "__count__" : v)}
+						options={yColOptions}
+						onChange={(v) =>
+							setYCol(v === "__count__" ? "__count__" : v)
+						}
 					/>
 				)}
 
 				{!isScatter && yCol && yCol !== "__count__" && (
-					<Select
+					<Dropdown
 						label="Aggregation"
 						value={aggregation}
 						options={aggOptions}
@@ -868,140 +1317,93 @@ export default function Analytics() {
 					/>
 				)}
 
-				{!isScatter && (
-					<Select
-						label="Category limit"
-						value={String(limit)}
-						options={limitOptions}
-						onChange={(v) => setLimit(Number(v))}
-					/>
-				)}
+				{/* ── Outliers ────────────────────────────────────────────── */}
+				{suggestedOutliers.length === 0 ? (
+					<div className="rounded-lg border border-emerald-100 bg-emerald-50/40 p-3 space-y-2">
+						<div className="flex items-center gap-2 text-xs font-medium text-emerald-700">
+							<Check size={14} />
+							No outliers found
+						</div>
+						<Dropdown
+							label="Scan column"
+							value={outlierScanCol}
+							options={outlierScanOptions}
+							onChange={setOutlierScanCol}
+							disabled={allNumericLike.length === 0}
+						/>
+					</div>
+				) : (
+					<div className="rounded-lg border border-amber-100 bg-amber-50/40 p-3 space-y-2">
+						<div className="flex items-center justify-between">
+							<div className="flex items-center gap-2 text-xs font-semibold text-amber-900 uppercase tracking-wide">
+								<AlertTriangle size={14} />
+								Outliers
+							</div>
+							<span className="text-[11px] text-amber-800 tabular-nums">
+								{suggestedOutliers.length} detected
+							</span>
+						</div>
 
-				{/* Outliers / data quality */}
-				<div className="rounded-lg border border-amber-100 bg-amber-50/40 p-3 space-y-2">
-					<div className="flex items-center gap-2 text-xs font-semibold text-amber-900 uppercase tracking-wide">
-						<AlertTriangle size={14} />
-						Possible outliers
-					</div>
-					<p className="text-[11px] text-amber-900/80 leading-relaxed">
-						Uses a simple IQR rule (values outside 1.5× the box) on the scan
-						column. Scatter mode flags points unusual on X or Y. This is a hint
-						only—not a statistical guarantee.
-					</p>
-					<Select
-						label="Scan column"
-						value={outlierScanCol}
-						options={outlierScanOptions}
-						onChange={setOutlierScanCol}
-						disabled={numCols.length === 0}
-					/>
-					<div className="flex flex-wrap gap-1">
-						<button
-							type="button"
-							onClick={excludeAllSuggested}
-							disabled={suggestedOutliers.length === 0}
-							className="text-[11px] px-2 py-1 rounded-md bg-amber-100 text-amber-900 border border-amber-200 hover:bg-amber-200 disabled:opacity-50"
-						>
-							Exclude all suggested ({suggestedOutliers.length})
-						</button>
-						<button
-							type="button"
-							onClick={clearExclusions}
-							disabled={excludedRows.size === 0}
-							className="text-[11px] px-2 py-1 rounded-md bg-white text-slate-600 border border-slate-200 hover:bg-slate-50 inline-flex items-center gap-1 disabled:opacity-50"
-						>
-							<RotateCcw size={12} />
-							Clear exclusions ({excludedRows.size})
-						</button>
-					</div>
-					<div className="max-h-40 overflow-y-auto space-y-1 text-[11px] border border-amber-100/80 rounded-md bg-white/80 p-1.5">
-						{suggestedOutliers.length === 0 ? (
-							<p className="text-slate-400 px-1 py-2">
-								No outliers detected (need ≥4 numeric points and variation).
-							</p>
-						) : (
-							suggestedOutliers.slice(0, 40).map(({ index, detail }) => {
-								const flagged = rowFlags[index];
+						<Dropdown
+							label="Scan column"
+							value={outlierScanCol}
+							options={outlierScanOptions}
+							onChange={setOutlierScanCol}
+							disabled={allNumericLike.length === 0}
+						/>
+
+						<div className="flex gap-1.5">
+							<button
+								type="button"
+								onClick={excludeAllSuggested}
+								className="flex-1 text-[11px] px-2 py-1.5 rounded-md bg-amber-100 text-amber-900 border border-amber-200 hover:bg-amber-200 disabled:opacity-50 transition-colors"
+							>
+								Exclude all ({suggestedOutliers.length})
+							</button>
+							<button
+								type="button"
+								onClick={clearExclusions}
+								disabled={excludedRows.size === 0}
+								className="flex-1 text-[11px] px-2 py-1.5 rounded-md bg-white text-slate-600 border border-slate-200 hover:bg-slate-50 inline-flex items-center justify-center gap-1 disabled:opacity-50 transition-colors"
+							>
+								<RotateCcw size={11} />
+								Restore ({excludedRows.size})
+							</button>
+						</div>
+
+						<div className="max-h-44 overflow-y-auto rounded-md border border-amber-100/80 bg-white/80">
+							{suggestedOutliers.slice(0, 50).map(({ index, detail }) => {
 								const excluded = excludedRows.has(index);
 								return (
-									<div
+									<label
 										key={index}
-										className={`flex flex-col gap-1 rounded px-1.5 py-1 border ${
-											excluded
-												? "border-slate-200 bg-slate-50"
-												: "border-transparent"
+										className={`flex items-center gap-2 px-2 py-1.5 text-[11px] cursor-pointer hover:bg-amber-50/60 border-b border-amber-50 last:border-b-0 ${
+											excluded ? "opacity-50" : ""
 										}`}
 									>
-										<div className="flex items-center justify-between gap-1">
-											<span className="font-mono text-slate-700">
-												Row {index + 1}
-											</span>
-											<button
-												type="button"
-												onClick={() => toggleExcludeRow(index)}
-												className={`shrink-0 px-1.5 py-0.5 rounded text-[10px] border ${
-													excluded
-														? "bg-slate-200 text-slate-700 border-slate-300"
-														: "bg-white text-amber-800 border-amber-200 hover:bg-amber-50"
-												}`}
-												title={
-													excluded
-														? "Include this row in the chart again"
-														: "Hide this row from the chart"
-												}
-											>
-												<Ban size={10} className="inline mr-0.5" />
-												{excluded ? "Restore" : "Exclude"}
-											</button>
-										</div>
-										<span className="text-slate-500 break-all">{detail}</span>
-										<div className="flex gap-1 flex-wrap">
-											<button
-												type="button"
-												onClick={() =>
-													setFlag(
-														index,
-														flagged === "erroneous" ? null : "erroneous",
-													)
-												}
-												className={`px-1.5 py-0.5 rounded text-[10px] border ${
-													flagged === "erroneous"
-														? "bg-red-100 border-red-300 text-red-900"
-														: "bg-white border-slate-200 text-slate-600"
-												}`}
-											>
-												Erroneous
-											</button>
-											<button
-												type="button"
-												onClick={() =>
-													setFlag(
-														index,
-														flagged === "mistyped" ? null : "mistyped",
-													)
-												}
-												className={`px-1.5 py-0.5 rounded text-[10px] border ${
-													flagged === "mistyped"
-														? "bg-violet-100 border-violet-300 text-violet-900"
-														: "bg-white border-slate-200 text-slate-600"
-												}`}
-											>
-												Mistyped
-											</button>
-										</div>
-									</div>
+										<input
+											type="checkbox"
+											checked={excluded}
+											onChange={() => toggleExcludeRow(index)}
+											className="rounded border-amber-300 text-amber-600 focus:ring-amber-400 h-3 w-3"
+										/>
+										<span className="font-mono text-slate-600 shrink-0">
+											Row {index + 1}
+										</span>
+										<span className="text-slate-400 truncate">{detail}</span>
+									</label>
 								);
-							})
-						)}
-						{suggestedOutliers.length > 40 && (
-							<p className="text-slate-400 px-1">
-								…and {suggestedOutliers.length - 40} more (narrow data or export
-								table to review)
-							</p>
-						)}
+							})}
+							{suggestedOutliers.length > 50 && (
+								<p className="text-[10px] text-slate-400 px-2 py-1.5">
+									...and {suggestedOutliers.length - 50} more
+								</p>
+							)}
+						</div>
 					</div>
-				</div>
+				)}
 
+				{/* Status footer */}
 				<div className="mt-auto pt-2 border-t border-slate-100">
 					<p className="text-xs text-slate-400">
 						{isScatter
@@ -1011,7 +1413,7 @@ export default function Analytics() {
 				</div>
 			</div>
 
-			{/* Chart area */}
+			{/* ── Chart area ─────────────────────────────────────────────── */}
 			<div className="flex-1 p-6 bg-slate-50 overflow-hidden flex flex-col min-h-0">
 				<div className="flex items-center justify-end gap-2 mb-2 shrink-0">
 					<button
@@ -1036,7 +1438,12 @@ export default function Analytics() {
 							data={chartData}
 							scatterData={scatterData}
 							xCol={xCol}
-							yCol={isScatter ? yCol : yCol === "__count__" ? "Count" : yCol}
+							yCol={displayYCol}
+							xLabel={xLabel}
+							yLabel={yLabel}
+							outlierXValues={outlierXValuesFromDetector}
+							scatterOutlierData={scatterOutlierData}
+							isXDate={isXDate}
 						/>
 					</div>
 				</div>

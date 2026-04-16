@@ -41,7 +41,6 @@ function formatDateValue(d: Date): { text: string; title: string } {
 		day: "numeric",
 		hour: "2-digit",
 		minute: "2-digit",
-		second: "2-digit",
 		timeZone: "UTC",
 	});
 
@@ -103,6 +102,30 @@ function heuristicAffinity(value: unknown): SqlColumnAffinity | undefined {
 	if (typeof value === "bigint") return "integer";
 	if (typeof value === "string" && tryParseIsoDate(value)) return "text";
 	return undefined;
+}
+
+/**
+ * Plain-text fragments used for column filtering. Foreign-key columns resolve
+ * both the stored id and the display label from `fkLabels`.
+ */
+export function getCellFilterHaystacks(
+	columnId: string,
+	value: unknown,
+	sqlMeta?: SqlMeta,
+): string[] {
+	if (value === null || value === undefined) return [];
+
+	const fk = singleFkForColumn(sqlMeta, columnId);
+	if (fk && sqlMeta) {
+		const key = String(value);
+		const parts = new Set<string>();
+		parts.add(key);
+		const label = sqlMeta.fkLabels[fk.refTable]?.[fk.refColumn]?.[key];
+		if (label !== undefined && label !== "") parts.add(label);
+		return [...parts];
+	}
+
+	return [String(value)];
 }
 
 export function formatCellValue(
@@ -199,7 +222,7 @@ function formatNonFkCore(
 			const { text, title } = formatDateValue(d);
 			const titleOut = compositeFk ? `Composite foreign key · ${title}` : title;
 			return {
-				content: <span className="tabular-nums text-slate-800">{text}</span>,
+				content: <span className="tabular-nums">{text}</span>,
 				title: titleOut,
 			};
 		}

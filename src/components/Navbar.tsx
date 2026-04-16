@@ -1,8 +1,9 @@
-import { BarChart2, LogOut, Table2 } from "lucide-react";
+import { BarChart2, LogOut, RefreshCcw, Table2 } from "lucide-react";
 import { useActiveTable } from "../providers/activeTable";
 import { useLiveDatabase } from "../providers/database";
 import { TABLE_VIEWS } from "../utils/general-types";
 import { signOutAndReload } from "../utils/signOut";
+import Chip from "./Chip";
 
 function formatDate(date: Date) {
 	if (new Date().getTime() - date.getTime() < 10 * 60 * 1000) {
@@ -21,7 +22,7 @@ function formatDate(date: Date) {
 }
 
 const Navbar = () => {
-	const { lastPulledAt, dataUpdatedAt } = useLiveDatabase();
+	const { lastPulledAt, dataUpdatedAt, refresh } = useLiveDatabase();
 	const { tableView, changeTableView } = useActiveTable();
 
 	return (
@@ -30,16 +31,26 @@ const Navbar = () => {
 				<span className="text-lg font-semibold text-slate-200 tracking-wide">
 					ESRI Watershed Master Database
 				</span>
-				<div className="flex items-center gap-1 bg-slate-800 rounded-full">
-					<span className="flex items-center gap-1 text-xs text-slate-400 hover:text-slate-100 px-3 py-1.5 font-medium">
-						Last refreshed: {lastPulledAt ? formatDate(lastPulledAt) : "Never"}
+				<Chip textStyling>
+					Database Last updated:{" "}
+					{dataUpdatedAt ? formatDate(dataUpdatedAt) : "Never"}
+				</Chip>
+				<Chip
+					className="gap-2 px-3 py-1.5 hover:text-slate-100 group/refresh group-hover:text-slate-100"
+					onClick={() => void refresh()}
+				>
+					<RefreshCcw
+						size={13}
+						className="flex items-center gap-1 text-xs text-slate-400 rounded-md font-medium group-hover/refresh:text-slate-100"
+					/>
+
+					<span className="text-xs text-slate-400 font-medium group-hover/refresh:text-slate-100">
+						{"Refresh website (last: " +
+							(lastPulledAt ? formatDate(lastPulledAt) : "Never") +
+							")"}
 					</span>
-				</div>
-				<div className="flex items-center gap-1 bg-slate-800 rounded-full">
-					<span className="flex items-center gap-1 text-xs text-slate-400 hover:text-slate-100 px-3 py-1.5 font-medium">
-						Last updated: {dataUpdatedAt ? formatDate(dataUpdatedAt) : "Never"}
-					</span>
-				</div>
+				</Chip>
+				<div className="flex items-center gap-1 bg-slate-800 rounded-full"></div>
 			</span>
 			<div className="flex items-center gap-4">
 				<div className="flex items-center gap-1 bg-slate-800 rounded-lg p-1">
@@ -58,11 +69,11 @@ const Navbar = () => {
 						</button>
 					))}
 				</div>
-				<div className="flex items-center gap-1 bg-slate-800 rounded-full p-0.5">
+				<div className="flex items-center gap-1 bg-slate-800 rounded-full p-0.5 hover:bg-red-500/20 transition-colors duration-200 group">
 					<button
 						type="button"
 						onClick={() => void signOutAndReload()}
-						className="flex items-center gap-1 text-xs text-slate-400 hover:text-slate-100 px-3 py-1.5 rounded-md font-medium"
+						className="flex items-center gap-1 text-xs text-slate-400 px-3 py-1.5 rounded-md font-medium transition-colors duration-200 group-hover:text-red-500"
 					>
 						<LogOut size={13} />
 						Sign out

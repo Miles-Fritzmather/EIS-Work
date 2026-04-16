@@ -12,6 +12,7 @@ import type {
 	TableId,
 } from "../utils/sqlTypes";
 import { useLiveDatabase } from "./database";
+import { usePreferences } from "./preferences";
 
 export type ActiveTableContextValue = {
 	activeTableId: TableId;
@@ -41,14 +42,19 @@ export function ActiveTableProvider({
 	children,
 	defaultTableByName,
 }: ActiveTableProviderProps) {
-	const { tables, setTablePreferences } = useLiveDatabase();
+	const { tables, setTablePreferences: dbSetTablePreferences } =
+		useLiveDatabase();
+	const { lastActiveTableName, setLastActiveTableName, persistTablePreferences } =
+		usePreferences();
 
-	const [activeTableId, setActiveTableId] = useState<TableId>(
-		defaultTableByName
-			? (Object.values(tables).find((t) => t.name === defaultTableByName)?.id ??
-					"")
-			: Object.keys(tables)[0],
-	);
+	const preferredName = lastActiveTableName ?? defaultTableByName;
+
+	const [activeTableId, setActiveTableId] = useState<TableId>(() => {
+		const list = Object.values(tables);
+		const pick = (name?: string) =>
+			name ? (list.find((t) => t.name === name)?.id ?? "") : "";
+		return pick(preferredName) || pick(defaultTableByName) || Object.keys(tables)[0] || "";
+	});
 	const [tableView, setTableView] = useState<PageView>("table");
 	const [showTableSettings, setShowTableSettings] = useState(false);
 
@@ -66,13 +72,18 @@ export function ActiveTableProvider({
 		toggleTableSettings: () => setShowTableSettings((prev) => !prev),
 		closeTableSettings: () => setShowTableSettings(false),
 		openTableSettings: () => setShowTableSettings(true),
-		changeActiveTable: (tableId: TableId) => setActiveTableId(tableId),
+		changeActiveTable: (tableId: TableId) => {
+			setActiveTableId(tableId);
+			const t = tables[tableId];
+			if (t) void setLastActiveTableName(t.name);
+		},
 		changeTableView: (view: PageView) => setTableView(view),
 		toggleTableView: () =>
 			setTableView((prev) => (prev === "table" ? "analytics" : "table")),
 		setTablePreferences: (preferences: Partial<DataTablePreferences>) => {
 			if (!activeTable) return;
-			setTablePreferences(activeTable.id, preferences);
+			dbSetTablePreferences(activeTable.id, preferences);
+			void persistTablePreferences(activeTable.name, preferences);
 		},
 	};
 

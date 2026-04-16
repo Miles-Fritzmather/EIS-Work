@@ -44,6 +44,24 @@ export const defaultDataTablePreferences: DataTablePreferences = {
 	showRowNumbers: false,
 };
 
+/** Avoids redundant `setTables` updates when merged prefs match current (prevents hydration loops). */
+export function dataTablePreferencesEqual(
+	a: DataTablePreferences,
+	b: DataTablePreferences,
+): boolean {
+	if (
+		a.scrollMode !== b.scrollMode ||
+		a.showRowNumbers !== b.showRowNumbers ||
+		a.hideColumns.length !== b.hideColumns.length
+	) {
+		return false;
+	}
+	for (let i = 0; i < a.hideColumns.length; i++) {
+		if (a.hideColumns[i] !== b.hideColumns[i]) return false;
+	}
+	return true;
+}
+
 export interface DataTable {
 	id: TableId;
 	name: string;

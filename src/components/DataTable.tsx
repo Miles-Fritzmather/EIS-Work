@@ -24,6 +24,7 @@ import {
 	useReactTable,
 	type ColumnDef,
 	type ColumnFiltersState,
+	type FilterFn,
 	type ColumnOrderState,
 	type Header,
 	type SortingState,
@@ -41,9 +42,22 @@ import {
 	GripVertical,
 	X,
 } from "lucide-react";
-import { CSSProperties, useEffect, useMemo, useRef, useState } from "react";
+import {
+	CSSProperties,
+	useCallback,
+	useEffect,
+	useLayoutEffect,
+	useMemo,
+	useRef,
+	useState,
+	type RefObject,
+} from "react";
+import { createPortal } from "react-dom";
 import { useActiveTable } from "../providers/activeTable";
-import { formatCellValue } from "../utils/formatCellValue";
+import {
+	formatCellValue,
+	getCellFilterHaystacks,
+} from "../utils/formatCellValue";
 import {
 	defaultDataTablePreferences,
 	type DataTable as DataTableModel,
@@ -61,13 +75,84 @@ const FALLBACK_TABLE: DataTableModel = {
 
 interface DraggableHeaderProps {
 	header: Header<Record<string, unknown>, unknown>;
+	filterValue: string;
+	onFilterChange: (columnId: string, value: string) => void;
+	scrollContainerRef: RefObject<HTMLDivElement | null>;
 }
 
-function DraggableHeader({ header }: DraggableHeaderProps) {
+const FILTER_PORTAL_Z = 200;
+
+function DraggableHeader({
+	header,
+	filterValue,
+	onFilterChange,
+	scrollContainerRef,
+}: DraggableHeaderProps) {
 	const { attributes, isDragging, listeners, setNodeRef, transform } =
 		useSortable({
 			id: header.column.id,
 		});
+
+	const thRef = useRef<HTMLTableCellElement | null>(null);
+	const closeHoverTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+	const [headerHover, setHeaderHover] = useState(false);
+	const [menuHover, setMenuHover] = useState(false);
+	const [anchorRect, setAnchorRect] = useState<DOMRect | null>(null);
+	const [menuEnterAnim, setMenuEnterAnim] = useState(false);
+
+	const hasFilter = filterValue.length > 0;
+	const filterPanelOpen = hasFilter || headerHover || menuHover;
+
+	const clearHoverCloseTimer = useCallback(() => {
+		if (closeHoverTimer.current) {
+			clearTimeout(closeHoverTimer.current);
+			closeHoverTimer.current = null;
+		}
+	}, []);
+
+	const scheduleHoverClose = useCallback(() => {
+		clearHoverCloseTimer();
+		closeHoverTimer.current = setTimeout(() => {
+			setHeaderHover(false);
+			setMenuHover(false);
+		}, 160);
+	}, [clearHoverCloseTimer]);
+
+	useEffect(() => () => clearHoverCloseTimer(), [clearHoverCloseTimer]);
+
+	const updateAnchor = useCallback(() => {
+		const el = thRef.current;
+		if (!el) return;
+		setAnchorRect(el.getBoundingClientRect());
+	}, []);
+
+	useLayoutEffect(() => {
+		if (!filterPanelOpen) {
+			setAnchorRect(null);
+			setMenuEnterAnim(false);
+			return;
+		}
+		updateAnchor();
+		const id = requestAnimationFrame(() => setMenuEnterAnim(true));
+		return () => cancelAnimationFrame(id);
+	}, [filterPanelOpen, updateAnchor]);
+
+	useEffect(() => {
+		if (!filterPanelOpen) return;
+		const sc = scrollContainerRef.current;
+		const onScrollOrResize = () => updateAnchor();
+		window.addEventListener("resize", onScrollOrResize);
+		sc?.addEventListener("scroll", onScrollOrResize, { passive: true });
+		return () => {
+			window.removeEventListener("resize", onScrollOrResize);
+			sc?.removeEventListener("scroll", onScrollOrResize);
+		};
+	}, [filterPanelOpen, scrollContainerRef, updateAnchor]);
+
+	function setThRef(node: HTMLTableCellElement | null) {
+		thRef.current = node;
+		setNodeRef(node);
+	}
 
 	if (transform) {
 		transform.y = 0;
@@ -77,79 +162,129 @@ function DraggableHeader({ header }: DraggableHeaderProps) {
 		transform: CSS.Translate.toString(transform),
 		transition: isDragging ? undefined : "transform 200ms ease",
 		opacity: isDragging ? 0.7 : 1,
-		// Always keep a z-index so the sticky thead bg covers row borders beneath it
 		zIndex: isDragging ? 20 : 1,
 		position: "relative",
 		whiteSpace: "nowrap",
 	};
 
 	const sortDir = header.column.getIsSorted();
+	const colId = header.column.id;
 
-	return (
-		<th
-			ref={setNodeRef}
-			style={style}
-			className="bg-slate-800 text-slate-100 text-left text-xs font-semibold uppercase tracking-wider select-none px-3 py-0 border-r border-slate-700 last:border-r-0"
-		>
-			<div className="flex items-center h-10 gap-1">
-				<button
-					{...listeners}
-					{...attributes}
-					className="cursor-grab active:cursor-grabbing p-1 text-slate-500 hover:text-slate-300 transition-colors touch-none shrink-0"
-					tabIndex={-1}
-				>
-					<GripVertical size={13} />
-				</button>
-				<button
-					onClick={header.column.getToggleSortingHandler()}
-					className="flex items-center gap-1 flex-1 min-w-0 hover:text-white transition-colors text-left"
-				>
-					<span className="truncate">
-						{flexRender(header.column.columnDef.header, header.getContext())}
-					</span>
-					<span className="shrink-0">
-						{sortDir === "asc" ? (
-							<ChevronUp size={13} className="text-blue-400" />
-						) : sortDir === "desc" ? (
-							<ChevronDown size={13} className="text-blue-400" />
-						) : (
-							<ChevronsUpDown size={13} className="text-slate-500" />
+	const portalRect =
+		filterPanelOpen && thRef.current
+			? anchorRect ?? thRef.current.getBoundingClientRect()
+			: null;
+
+	const filterMenu =
+		filterPanelOpen &&
+		portalRect &&
+		createPortal(
+			<div
+				className="fixed box-border max-w-[calc(100vw-0.5rem)] rounded-b-lg border border-t-0 shadow-xl ring-1 ring-black/15 motion-reduce:transition-none transition-[opacity,transform] duration-200 ease-out"
+				style={{
+					left: portalRect.left,
+					top: portalRect.bottom - 1,
+					width: portalRect.width,
+					zIndex: FILTER_PORTAL_Z,
+					opacity: menuEnterAnim ? 1 : 0,
+					transform: menuEnterAnim ? "translateY(0)" : "translateY(-10px)",
+					...(hasFilter
+						? {
+								borderColor: "rgb(248 113 113 / 0.55)",
+								background: "rgb(69 10 10 / 0.96)",
+							}
+						: {
+								borderColor: "rgb(51 65 85)",
+								background: "rgb(30 41 59 / 0.98)",
+							}),
+				}}
+				onMouseEnter={() => {
+					clearHoverCloseTimer();
+					setMenuHover(true);
+				}}
+				onMouseLeave={() => {
+					setMenuHover(false);
+					if (!hasFilter) scheduleHoverClose();
+				}}
+				role="presentation"
+			>
+				<div className="p-2 pt-1.5 min-w-0">
+					<div className="relative min-w-0">
+						<input
+							value={filterValue}
+							onChange={(e) => onFilterChange(colId, e.target.value)}
+							placeholder="Filter…"
+							className={`w-full min-w-0 text-slate-100 placeholder-slate-400 text-xs rounded px-2 py-1.5 border focus:outline-none focus:ring-1 transition-colors duration-200 ${
+								hasFilter
+									? "bg-red-950/60 border-red-400 focus:border-red-400 focus:ring-red-400/50"
+									: "bg-slate-600 border-slate-500 focus:border-blue-400 focus:ring-blue-400"
+							}`}
+						/>
+						{filterValue && (
+							<button
+								type="button"
+								onClick={() => onFilterChange(colId, "")}
+								className="absolute right-1.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-red-200"
+								aria-label="Clear filter"
+							>
+								<X size={10} />
+							</button>
 						)}
-					</span>
-				</button>
-			</div>
-		</th>
-	);
-}
+					</div>
+				</div>
+			</div>,
+			document.body,
+		);
 
-// ── Column filter input ───────────────────────────────────────────────────────
-
-interface FilterCellProps {
-	filterId: string;
-	value: string;
-	onChange: (id: string, value: string) => void;
-}
-
-function FilterCell({ filterId, value, onChange }: FilterCellProps) {
 	return (
-		<th className="bg-slate-700 px-2 py-1.5 border-r border-slate-600 last:border-r-0">
-			<div className="relative">
-				<input
-					value={value}
-					onChange={(e) => onChange(filterId, e.target.value)}
-					placeholder="Filter…"
-					className="w-full min-w-[80px] bg-slate-600 text-slate-100 placeholder-slate-400 text-xs rounded px-2 py-1 border border-slate-500 focus:outline-none focus:border-blue-400 focus:ring-1 focus:ring-blue-400"
-				/>
-				{value && (
+		<>
+			<th
+				ref={setThRef}
+				style={style}
+				onMouseEnter={() => {
+					clearHoverCloseTimer();
+					setHeaderHover(true);
+				}}
+				onMouseLeave={() => {
+					setHeaderHover(false);
+					if (!hasFilter) scheduleHoverClose();
+				}}
+				className={`text-left text-xs font-semibold uppercase tracking-wider select-none px-0 py-0 border-r last:border-r-0 transition-[background-color,box-shadow] duration-200 ${
+					hasFilter
+						? "bg-slate-900 text-slate-100 border-slate-700 shadow-[inset_0_-2px_0_0_rgb(248_113_113)]"
+						: "bg-slate-800 text-slate-100 border-slate-700"
+				}`}
+			>
+				<div className="flex items-center h-10 gap-1 px-3">
 					<button
-						onClick={() => onChange(filterId, "")}
-						className="absolute right-1.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-200"
+						{...listeners}
+						{...attributes}
+						className="cursor-grab active:cursor-grabbing p-1 text-slate-500 hover:text-slate-300 transition-colors touch-none shrink-0"
+						tabIndex={-1}
 					>
-						<X size={10} />
+						<GripVertical size={13} />
 					</button>
-				)}
-			</div>
-		</th>
+					<button
+						onClick={header.column.getToggleSortingHandler()}
+						className="flex items-center gap-1 flex-1 min-w-0 hover:text-white transition-colors text-left"
+					>
+						<span className="truncate">
+							{flexRender(header.column.columnDef.header, header.getContext())}
+						</span>
+						<span className="shrink-0">
+							{sortDir === "asc" ? (
+								<ChevronUp size={13} className="text-blue-400" />
+							) : sortDir === "desc" ? (
+								<ChevronDown size={13} className="text-blue-400" />
+							) : (
+								<ChevronsUpDown size={13} className="text-slate-500" />
+							)}
+						</span>
+					</button>
+				</div>
+			</th>
+			{filterMenu}
+		</>
 	);
 }
 
@@ -172,7 +307,9 @@ export default function DataTable() {
 	const virtualScroll = activeTable.preferences.scrollMode === "infinite";
 	const [sorting, setSorting] = useState<SortingState>([]);
 	const [columnFilters, setColumnFilters] = useState<ColumnFiltersState>([]);
-	const [columnOrder, setColumnOrder] = useState<ColumnOrderState>([]);
+	const [columnOrder, setColumnOrder] = useState<ColumnOrderState>(() => [
+		...activeTable.columns,
+	]);
 	const [pagination, setPagination] = useState({
 		pageIndex: 0,
 		pageSize: DEFAULT_PAGE_SIZE,
@@ -187,29 +324,42 @@ export default function DataTable() {
 		prevSourceId.current = activeTable.id;
 		setSorting([]);
 		setColumnFilters([]);
-		setColumnOrder(activeTable.columns);
+		setColumnOrder([...activeTable.columns]);
 		setPagination({ pageIndex: 0, pageSize: DEFAULT_PAGE_SIZE });
 		setFilterInputs({});
 	}
 
-	const columnDefs = useMemo<ColumnDef<Record<string, unknown>>[]>(
-		() =>
-			activeTable.columns.map((col) => ({
-				id: col,
-				accessorKey: col,
-				header: col,
-				filterFn: "includesString",
-				cell: (info) => {
-					const formatted = formatCellValue(
-						col,
-						info.getValue(),
-						activeTable.sqlMeta,
-					);
-					return formatted.content;
-				},
-			})),
-		[activeTable.columns, activeTable.sqlMeta],
-	);
+	const columnDefs = useMemo<ColumnDef<Record<string, unknown>>[]>(() => {
+		const sqlMeta = activeTable.sqlMeta;
+		const includesStringFkAware: FilterFn<Record<string, unknown>> = (
+			row,
+			columnId,
+			filterValue,
+		) => {
+			const q = filterValue as string | undefined;
+			if (q === undefined || q === "") return true;
+			const needle = q.toLowerCase();
+			const value = row.getValue(columnId);
+			if (value === null || value === undefined) return false;
+			const haystacks = getCellFilterHaystacks(columnId, value, sqlMeta);
+			return haystacks.some((h) => h.toLowerCase().includes(needle));
+		};
+
+		return activeTable.columns.map((col) => ({
+			id: col,
+			accessorKey: col,
+			header: col,
+			filterFn: includesStringFkAware,
+			cell: (info) => {
+				const formatted = formatCellValue(
+					col,
+					info.getValue(),
+					activeTable.sqlMeta,
+				);
+				return formatted.content;
+			},
+		}));
+	}, [activeTable.columns, activeTable.sqlMeta]);
 
 	const table = useReactTable({
 		data: activeTable.rows,
@@ -278,13 +428,15 @@ export default function DataTable() {
 
 	function handleDragEnd(event: DragEndEvent) {
 		const { active, over } = event;
-		if (active && over && active.id !== over.id) {
-			setColumnOrder((prev) => {
-				const oldIdx = prev.indexOf(active.id as string);
-				const newIdx = prev.indexOf(over.id as string);
-				return arrayMove(prev, oldIdx, newIdx);
-			});
-		}
+		if (!over || active.id === over.id) return;
+
+		setColumnOrder((prev) => {
+			const order = prev.length > 0 ? prev : [...activeTable.columns];
+			const oldIdx = order.indexOf(active.id as string);
+			const newIdx = order.indexOf(over.id as string);
+			if (oldIdx < 0 || newIdx < 0) return order;
+			return arrayMove(order, oldIdx, newIdx);
+		});
 	}
 
 	// ── Filters ──────────────────────────────────────────────────────────────────
@@ -300,7 +452,9 @@ export default function DataTable() {
 
 	// ── Derived values ────────────────────────────────────────────────────────────
 	const visibleHeaders = table.getHeaderGroups()[0]?.headers ?? [];
-	const orderedColumnIds = visibleHeaders.map((h) => h.column.id);
+	const orderedColumnIds = visibleHeaders
+		.filter((h) => h.column.getIsVisible())
+		.map((h) => h.column.id);
 	const hasActiveFilters = columnFilters.length > 0;
 	const { pageIndex, pageSize } = table.getState().pagination;
 	const pageCount = table.getPageCount();
@@ -346,26 +500,15 @@ export default function DataTable() {
 									{visibleHeaders
 										.filter((h) => h.column.getIsVisible())
 										.map((header) => (
-											<DraggableHeader key={header.id} header={header} />
+											<DraggableHeader
+												key={header.id}
+												header={header}
+												filterValue={filterInputs[header.column.id] ?? ""}
+												onFilterChange={handleFilterChange}
+												scrollContainerRef={tableContainerRef}
+											/>
 										))}
 								</SortableContext>
-							</tr>
-
-							{/* Filter row — bottom shadow renders above tbody content */}
-							<tr className="bg-slate-700 shadow-[0_1px_0_0_#cbd5e1]">
-								{showRowNumber && (
-									<th className="bg-slate-700 border-r border-slate-600 sticky left-0 z-20 w-10" />
-								)}
-								{visibleHeaders
-									.filter((h) => h.column.getIsVisible())
-									.map((header) => (
-										<FilterCell
-											key={header.id}
-											filterId={header.column.id}
-											value={filterInputs[header.column.id] ?? ""}
-											onChange={handleFilterChange}
-										/>
-									))}
 							</tr>
 						</thead>
 

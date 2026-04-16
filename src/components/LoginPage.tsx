@@ -53,13 +53,12 @@ export default function LoginPage({
 					body: JSON.stringify({ password }),
 				});
 			} catch (err) {
-				const msg =
-					err instanceof Error ? err.message : "Network failure";
+				const msg = err instanceof Error ? err.message : "Network failure";
 				setLoginError({
 					kind: "network",
 					title: "Cannot reach the server",
 					detail: msg,
-					hint: 'Make sure `npm run dev` is running locally, or check that the Vercel deployment is healthy.',
+					hint: "Make sure `npm run dev` is running locally, or check that the Vercel deployment is healthy.",
 				});
 				return;
 			}
@@ -83,7 +82,7 @@ export default function LoginPage({
 				setLoginError({
 					kind: "wrong_password",
 					title: "Incorrect password",
-					hint: "Check that the password matches REMOTE_DB_FETCH_SECRET on the server.",
+					hint: "",
 				});
 				return;
 			}
@@ -93,8 +92,7 @@ export default function LoginPage({
 					kind: "server",
 					title: String(body.error ?? "Server not configured"),
 					hint: String(
-						body.hint ??
-							"REMOTE_DB_FETCH_SECRET must be set on the server.",
+						body.hint ?? "REMOTE_DB_FETCH_SECRET must be set on the server.",
 					),
 					httpStatus: 503,
 				});
@@ -131,25 +129,18 @@ export default function LoginPage({
 			<div className="w-full max-w-sm">
 				<div className="mb-10 text-center">
 					<div className="mx-auto mb-4 flex h-14 w-14 items-center justify-center rounded-2xl bg-slate-800 border border-slate-700 shadow-lg">
-						<Lock
-							className="text-slate-200"
-							size={28}
-							strokeWidth={1.75}
-						/>
+						<Lock className="text-slate-200" size={28} strokeWidth={1.75} />
 					</div>
 					<h1 className="text-xl font-semibold tracking-tight text-slate-100">
-						Data Explorer
+						ESI Data Explorer
 					</h1>
 					<p className="mt-2 text-sm text-slate-500">
-						Enter the deployment password to continue.
+						Enter the password to access the database.
 					</p>
 				</div>
 
 				{serverError && (
-					<ServerErrorBanner
-						error={serverError}
-						onRetry={onRetryCheck}
-					/>
+					<ServerErrorBanner error={serverError} onRetry={onRetryCheck} />
 				)}
 
 				<form
@@ -191,13 +182,14 @@ export default function LoginPage({
 function ServerErrorBanner({
 	error,
 	onRetry,
-}: { error: ServerError; onRetry: () => void }) {
+}: {
+	error: ServerError;
+	onRetry: () => void;
+}) {
 	const isConfig = error.httpStatus === 503;
 	const isNetwork = !error.httpStatus;
 	const Icon = isNetwork ? WifiOff : isConfig ? AlertTriangle : ServerCrash;
-	const borderColor = isConfig
-		? "border-amber-500/40"
-		: "border-red-500/40";
+	const borderColor = isConfig ? "border-amber-500/40" : "border-red-500/40";
 	const bgColor = isConfig ? "bg-amber-950/40" : "bg-red-950/40";
 	const iconColor = isConfig ? "text-amber-400" : "text-red-400";
 	const titleColor = isConfig ? "text-amber-100" : "text-red-100";
@@ -252,15 +244,13 @@ function LoginErrorDisplay({ error }: { error: LoginError }) {
 			: "text-red-400";
 
 	return (
-		<div className="mt-4 space-y-2">
+		<div className="mt-4 space-y-2 border border-red-500 rounded-xl p-3 bg-red-500/30">
 			<div className={`flex items-start gap-2 ${color}`}>
 				<Icon size={16} className="shrink-0 mt-0.5" />
 				<div className="space-y-1 min-w-0">
 					<p className="text-sm font-medium">{error.title}</p>
 					{error.detail && (
-						<p className="text-xs opacity-80 break-words">
-							{error.detail}
-						</p>
+						<p className="text-xs opacity-80 break-words">{error.detail}</p>
 					)}
 					{error.hint && (
 						<p className="text-xs text-slate-500 leading-relaxed">
